@@ -396,6 +396,10 @@ function test_imap()
         load_error(stretched(imap_case(BASE; solver="viscous = \"cn\"")) * CYLINDER))
     @test occursin("only available with formulation = \"IMAP\"",
         load_error(replace(BASE, "dt      = 0.01" => "dt = 0.01\nviscous = \"cn\"") * CYLINDER))
+    fastdiag = "dt      = 0.01" => "dt = 0.01\npreconditioner = \"fastdiag\""
+    @test occursin("only available with formulation = \"IMAP\"", load_error(replace(BASE, fastdiag) * CYLINDER))
+    @test occursin("requires [grid] type = \"stretched\"",
+        load_error(imap_case(BASE; solver="preconditioner = \"fastdiag\"") * CYLINDER))
     @test occursin("3D cases support only", load_error(replace(BASE_3D, "dt      = 0.02" => "dt = 0.02\nformulation = \"IBPM\"")))
 end
 

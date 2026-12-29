@@ -285,7 +285,9 @@ function parse_solver(s, dir)
     t_final = get_float(s, "t_final"; min=0, strict_min=true)
     delta = get_string(s, "delta", "Yang3S2"; allowed=("Yang3S", "Yang3S2", "Roma"))
     ab_order = get_int(s, "ab_order", 2; min=1)
-    preconditioner = get_string(s, "preconditioner", "auto"; allowed=("auto", "none", "jacobi"))
+    preconditioner = get_string(s, "preconditioner", "auto"; allowed=("auto", "none", "jacobi", "fastdiag"))
+    preconditioner == "fastdiag" && formulation != "IMAP" &&
+        config_error("[solver] preconditioner = \"fastdiag\" is only available with formulation = \"IMAP\"")
     # IMAP: time discretization of the viscous term; "auto" follows the grid type.
     haskey(s, "viscous") && formulation != "IMAP" &&
         config_error("[solver] `viscous` is only available with formulation = \"IMAP\"")
@@ -311,6 +313,8 @@ function parse_grid(s, dim, solver)
         levels = get_int(s, "levels", 1; min=1)
         solver.formulation == "IMAP" && levels > 1 &&
             config_error("[grid] `levels` must be 1 with [solver] formulation = \"IMAP\" (single-level solver)")
+        solver.preconditioner == "fastdiag" &&
+            config_error("[solver] preconditioner = \"fastdiag\" requires [grid] type = \"stretched\"")
         (; type, h, limits, levels)
     else
         solver.formulation in ("IBPM", "IMAP") ||

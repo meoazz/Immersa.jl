@@ -62,7 +62,7 @@ export diatomic_phononic_material
 export StructureBC
 
 # Immersed boundary problem setup and solvers
-export AbstractPreconditioner, NoPreconditioner, JacobiPreconditioner
+export AbstractPreconditioner, NoPreconditioner, JacobiPreconditioner, FastDiagPreconditioner
 export AbstractFormulation, FastIBPM, IBPM, IMAP
 export IBProblem
 export set_time!,

@@ -12,6 +12,8 @@ Currently:
     `B = QᵀBᴺQ`, for the **stretched-grid** IBPM CG. On a stretched grid the mass
     matrix `M` spans several orders of magnitude, which spreads the eigenvalues on
     top of the Poisson conditioning; the Jacobi diagonal cancels that penalty.
+  - [`FastDiagPreconditioner`](@ref) — exact inverse of the pressure operator without
+    the body, for the **stretched-grid** IMAP CG (its default).
 
 To add a strategy: define a new `AbstractPreconditioner` subtype, a builder that
 returns it, and a [`preconditioner_Pl`](@ref) method giving the object to hand to
@@ -133,24 +135,123 @@ function jacobi_preconditioner_imap(sol; pin=1)
 end
 
 """
+    FastDiagPreconditioner
+
+Exact inverse of the `IMAP` pressure operator **without the body**, `B₀ = Δt·GᵀM⁻¹G`
+(with the same pinned pressure cell), for a `StretchedGrid`. Build it with
+[`fastdiag_preconditioner_imap`](@ref).
+
+On a tensor-product grid `B₀` is separable,
+
+    B₀ = (Δt/Δx_minᴺ) Σ_d K_d ⊗ (⊗_{m≠d} W_m),
+
+with `W_d` the diagonal of cell widths and `K_d` the 1D Neumann stiffness matrix
+(`1/center_distance` at each interior face). The generalized eigenvectors
+`K_d V_d = W_d V_d Λ_d`, `V_dᵀ W_d V_d = I` therefore diagonalize it one axis at a time
+(fast diagonalization: Lynch, Rice & Thomas, Numer. Math. 6, 1964), and an application
+costs `2N` dense matrix products along the axes.
+
+The full operator differs from `B₀` only through the projector, a correction of rank
+at most `N·n_b`: `B = B₀ - Δt·(M⁻¹G)ᵀ R (RᵀM⁻¹R)⁻¹ Rᵀ M⁻¹G`. So `B₀⁻¹B` has eigenvalues in
+`[0, 1]`, all but `N·n_b` of them equal to 1, and CG is left with the body alone.
+
+Fields: `V` eigenvectors per axis, `w` the inverse eigenvalues on the grid (0 for the
+constant mode), `a`/`b` work arrays, `pin` the pinned cell.
+"""
+struct FastDiagPreconditioner{N,T} <: AbstractPreconditioner
+    V::NTuple{N,Matrix{T}}
+    w::Array{T,N}
+    a::Array{T,N}
+    b::Array{T,N}
+    pin::Int
+end
+
+preconditioner_Pl(p::FastDiagPreconditioner) = p
+
+"""
+    fastdiag_preconditioner_imap(sol; pin=1)
+
+Build the [`FastDiagPreconditioner`](@ref) for the grid and time step of `sol`: one
+small symmetric tridiagonal eigenproblem per axis.
+"""
+function fastdiag_preconditioner_imap(sol; pin=1)
+    grid = sol.prob.grid
+    grid isa StretchedGrid || throw(ArgumentError(
+        "the :fastdiag preconditioner is only available on a StretchedGrid"))
+    T = eltype(eltype(sol.f_tilde))
+    N = length(grid.n)
+    modes = ntuple(N) do d
+        n = grid.n[d]
+        w = T[cell_width(grid, d, k) for k in 0:(n-1)]
+        c = [zero(T); T[1 / center_distance(grid, d, k) for k in 1:(n-1)]; zero(T)]
+        s = sqrt.(w)                       # symmetric form W^{-1/2} K W^{-1/2}
+        e = eigen(SymTridiagonal(
+            (c[1:n] .+ c[2:(n+1)]) ./ w, -c[2:n] ./ (s[1:(n-1)] .* s[2:n])
+        ))
+        (; V=Matrix{T}(e.vectors ./ s), λ=e.values)
+    end
+    scale = T(grid.dx_min)^N / sol.dt
+    w = T[scale / sum(ntuple(d -> modes[d].λ[I[d]], N)) for I in CartesianIndices(Tuple(grid.n))]
+    w[1] = 0      # constant pressure: λ = 0 on every axis (eigenvalues are sorted)
+    FastDiagPreconditioner(ntuple(d -> modes[d].V, N), w, similar(w), similar(w), pin)
+end
+
+# a ← (A_N ⊗ … ⊗ A_1) a, one axis at a time, with A_d = op(V[d]) and `b` as scratch.
+function _tensor_mul!(a::Array{T,N}, b::Array{T,N}, V, op) where {T,N}
+    for d in 1:N
+        n = size(a, d)
+        pre = prod(size(a)[1:(d-1)])
+        if pre == 1
+            mul!(reshape(b, n, :), op(V[d]), reshape(a, n, :))
+        else
+            A = reshape(a, pre, n, :)
+            B = reshape(b, pre, n, :)
+            for k in axes(A, 3)
+                @views mul!(B[:, :, k], A[:, :, k], op(V[d])')
+            end
+        end
+        a, b = b, a
+    end
+    a             # the array holding the result (`a` or `b` of the caller)
+end
+
+# y = (pinned B₀)⁻¹ x. The pinned row is the identity; on the other cells the solution of
+# the singular system is shifted by a constant so that the pinned cell drops out.
+function LinearAlgebra.ldiv!(y, p::FastDiagPreconditioner, x)
+    (; V, w, a, b, pin) = p
+    copyto!(a, x)
+    a[pin] = 0
+    a[pin] = -sum(a)                       # zero mean: solvable for the Neumann problem
+    q = _tensor_mul!(a, b, V, transpose)
+    q .*= w
+    q = _tensor_mul!(q, q === a ? b : a, V, identity)
+    s = q[pin]
+    vec(y) .= vec(q) .- s
+    y[pin] = x[pin]
+    y
+end
+
+"""
     _build_precond_imap(spec, sol0)
 
-`IMAP` counterpart of [`_build_precond`](@ref), resolving the `precond` option
-against [`jacobi_preconditioner_imap`](@ref). Same spellings: `:auto` (Jacobi on a
-stretched grid, identity otherwise), `:none`, `:jacobi`, or an instance.
+`IMAP` counterpart of [`_build_precond`](@ref). `spec` is `:auto`
+([`fastdiag_preconditioner_imap`](@ref) on a stretched grid, identity otherwise),
+`:fastdiag`, `:jacobi` ([`jacobi_preconditioner_imap`](@ref)), `:none`, or an instance.
 """
 _build_precond_imap(spec::AbstractPreconditioner, sol0) = spec
 function _build_precond_imap(spec::Symbol, sol0)
     if spec === :auto
-        sol0.prob.grid isa StretchedGrid ? jacobi_preconditioner_imap(sol0) :
+        sol0.prob.grid isa StretchedGrid ? fastdiag_preconditioner_imap(sol0) :
         NoPreconditioner()
+    elseif spec === :fastdiag
+        fastdiag_preconditioner_imap(sol0)
     elseif spec === :none
         NoPreconditioner()
     elseif spec === :jacobi
         jacobi_preconditioner_imap(sol0)
     else
         throw(ArgumentError(
-            "unknown preconditioner spec :$spec (use :auto, :none, :jacobi, or an " *
+            "unknown preconditioner spec :$spec (use :auto, :fastdiag, :jacobi, :none, or an " *
             "AbstractPreconditioner instance)",
         ))
     end

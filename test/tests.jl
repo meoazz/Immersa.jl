@@ -1425,10 +1425,10 @@ function test_imap_solve_stretched(array, ::Val{N}; dt=0.005) where {N}
     sol = CNAB(prob; dt, backend, delta=Immersa.DeltaYang3S())
 
     # 1. The grid picks the scheme: a stretched grid needs an explicit viscous
-    #    term (its A has no cheap composable inverse), and gets the Jacobi
-    #    preconditioner, since the mass matrix spans two orders of magnitude.
+    #    term (its A has no cheap composable inverse), and gets the
+    #    fast-diagonalization preconditioner.
     @test sol.coupler.Binv.viscous === :euler
-    @test sol.coupler.Binv.solve.precond isa Immersa.JacobiPreconditioner
+    @test sol.coupler.Binv.solve.precond isa Immersa.FastDiagPreconditioner
     @test noslip_residual(sol) < 1e-12
 
     # 2. ...and the implicit variant is refused rather than silently approximated.
@@ -1437,8 +1437,8 @@ function test_imap_solve_stretched(array, ::Val{N}; dt=0.005) where {N}
     )
 
     # 3. The solve inverts B: recover a known pressure from rhs = B φ_true, with
-    #    and without the preconditioner (which must change the cost, not the
-    #    answer — measured at 350 vs 535 matvecs).
+    #    and without each preconditioner (which must change the cost, not the
+    #    answer).
     proj = sol.coupler.Binv.proj
     work = sol.state.work
     pin = 1
@@ -1448,13 +1448,31 @@ function test_imap_solve_stretched(array, ::Val{N}; dt=0.005) where {N}
     rhs = grid_zeros(backend, grid, Loc_p())
     Immersa.B_mul!(rhs, φ_true, proj, work, IMAP(), grid; dt)
 
-    for pc in (Immersa.NoPreconditioner(), sol.coupler.Binv.solve.precond)
+    fd = sol.coupler.Binv.solve.precond
+    for pc in (Immersa.NoPreconditioner(), Immersa.jacobi_preconditioner_imap(sol), fd)
         Binv = Immersa.CNAB_Binv_Iterative{T}(;
             abstol=1e-10, reltol=0.0, pin, maxiter=20000, precond=pc
         )
         φ = grid_zeros(backend, grid, Loc_p())
         Binv(φ, rhs, proj, work, IMAP(), grid; dt)
         @test no_offset_view(φ) ≈ no_offset_view(φ_true) rtol = 1e-6
+    end
+
+    # 4. The fast-diagonalization preconditioner is the exact inverse of the pressure
+    #    operator without the body, pinned cell included, and is symmetric (CG needs it).
+    let b0 = grid_zeros(backend, grid, Loc_p())
+        Immersa.G_mul!(work.q, φ_true, grid)
+        Immersa._mass_divide!(work.q, grid)
+        Immersa.GT_mul!(b0, work.q, grid)
+        x = dt .* vec(no_offset_view(b0))
+        x[pin] = 0
+        y = similar(x)
+        @test ldiv!(y, fd, x) ≈ vec(no_offset_view(φ_true)) rtol = 1e-9
+        r1 = sin.(1.3 .* (1:length(x)))
+        r2 = cos.(0.7 .* (1:length(x)))
+        z1, z2 = ldiv!(similar(x), fd, r1), ldiv!(similar(x), fd, r2)
+        @test dot(r2, z1) ≈ dot(r1, z2) rtol = 1e-9
+        @test dot(r1, z1) > 0
     end
 
     nothing

@@ -951,10 +951,11 @@ Identical in structure to the uniform `IMAP` method, with two simplifications.
 There is no `a`, `n_taylor` or `symmetric` to pass, because the stretched path
 treats the viscous term explicitly and `Bᴺ = Δt M⁻¹` exactly — the operator is
 symmetric positive semi-definite by construction rather than by argument, so CG
-needs no justification here. And the preconditioner is the pressure diagonal
-alone ([`jacobi_preconditioner_imap`](@ref)): with no boundary force among the
-unknowns there is no coupling block to precondition. That matters on a stretched
-grid, where the mass matrix spans two orders of magnitude and ill-conditions `B`.
+needs no justification here. And with no boundary force among the unknowns, `B` is
+the body-free pressure operator plus a correction from the projector, so the default
+preconditioner is the exact inverse of the body-free part
+([`FastDiagPreconditioner`](@ref)). That matters on a stretched grid, where the mass
+matrix spans two orders of magnitude and ill-conditions `B`.
 """
 function (op::CNAB_Binv_Iterative{T})(
     φ, rhs_φ, proj, work, form::IMAP, grid::StretchedGrid; dt

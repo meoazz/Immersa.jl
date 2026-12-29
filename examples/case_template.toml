@@ -124,13 +124,14 @@ center = [0.0, 0.0]
 formulation    = "FastIBPM" # FastIBPM (streamfunction-vorticity, the default if omitted)
                             #   | IBPM (primitive variables)
                             #   | IMAP (primitive variables, no-slip by projection;
-                            #           2D, static bodies only)
+                            #           static bodies only)
 dt             = 0.002      # (required)
 t_final        = 10.0       # (required)
 delta          = "Yang3S2"  # discrete delta function, support radius in cells:
                             #   Yang3S2 (3) | Yang3S (2) | Roma (1.5, Roma et al. 1999)
 ab_order       = 2          # Adams-Bashforth order for the nonlinear term
-preconditioner = "auto"     # IBPM and IMAP: auto | none | jacobi
+preconditioner = "auto"     # IBPM and IMAP: auto | none | jacobi; IMAP also fastdiag
+                            #   auto on a stretched grid: jacobi (IBPM), fastdiag (IMAP)
 # viscous      = "auto"     # IMAP only, viscous term: auto | cn | euler | ab2
 #                           #   auto: cn on a uniform grid, euler on a stretched one;
 #                           #   cn is not available on a stretched grid
