@@ -1005,7 +1005,7 @@ function test_P(array, ::Val{2})
             Immersa.update_weights!(reg, g, xb, eachindex(xb))
             Immersa.ManifoldProjection(backend, g, reg, nb)
         end
-        @test Matrix(mk(sgrid).chol) ≈ Matrix(mk(ugrid).chol)
+        @test all(mk(sgrid).gram .≈ mk(ugrid).gram)
     end
     nothing
 end

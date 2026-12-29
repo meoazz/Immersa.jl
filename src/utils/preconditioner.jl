@@ -196,18 +196,43 @@ function fastdiag_preconditioner_imap(sol; pin=1)
     FastDiagPreconditioner(ntuple(d -> modes[d].V, N), w, similar(w), similar(w), pin)
 end
 
-# a ← (A_N ⊗ … ⊗ A_1) a, one axis at a time, with A_d = op(V[d]) and `b` as scratch.
+# 1:n cut into at most `k` contiguous ranges.
+_chunks(n, k) = (m = min(n, k); [((j - 1) * n ÷ m + 1):(j * n ÷ m) for j in 1:m])
+
+# Run `f` with a single BLAS thread: for code that already gives each Julia thread its
+# own small BLAS calls, where BLAS threads would only compete with them.
+function _single_blas_thread(f)
+    n = BLAS.get_num_threads()
+    n == 1 && return f()
+    BLAS.set_num_threads(1)
+    try
+        f()
+    finally
+        BLAS.set_num_threads(n)
+    end
+end
+
+# a ← (A_N ⊗ … ⊗ A_1) a, one axis at a time, with A_d = op(V[d]) and `b` as scratch. Each
+# axis is split into independent slabs of matrix products, one per Julia thread.
 function _tensor_mul!(a::Array{T,N}, b::Array{T,N}, V, op) where {T,N}
     for d in 1:N
         n = size(a, d)
         pre = prod(size(a)[1:(d-1)])
-        if pre == 1
-            mul!(reshape(b, n, :), op(V[d]), reshape(a, n, :))
+        A, B, Vd = reshape(a, pre, n, :), reshape(b, pre, n, :), V[d]
+        nt = Threads.nthreads()
+        if d == 1
+            Threads.@threads :static for p in _chunks(size(A, 3), nt)
+                @views mul!(B[1, :, p], op(Vd), A[1, :, p])
+            end
+        elseif d < N
+            Threads.@threads :static for p in _chunks(size(A, 3), nt)
+                for k in p
+                    @views mul!(B[:, :, k], A[:, :, k], op(Vd)')
+                end
+            end
         else
-            A = reshape(a, pre, n, :)
-            B = reshape(b, pre, n, :)
-            for k in axes(A, 3)
-                @views mul!(B[:, :, k], A[:, :, k], op(V[d])')
+            Threads.@threads :static for p in _chunks(pre, nt)
+                @views mul!(B[p, :, 1], A[p, :, 1], op(Vd)')
             end
         end
         a, b = b, a
@@ -222,9 +247,11 @@ function LinearAlgebra.ldiv!(y, p::FastDiagPreconditioner, x)
     copyto!(a, x)
     a[pin] = 0
     a[pin] = -sum(a)                       # zero mean: solvable for the Neumann problem
-    q = _tensor_mul!(a, b, V, transpose)
-    q .*= w
-    q = _tensor_mul!(q, q === a ? b : a, V, identity)
+    q = _single_blas_thread() do
+        c = _tensor_mul!(a, b, V, transpose)
+        c .*= w
+        _tensor_mul!(c, c === a ? b : a, V, identity)
+    end
     s = q[pin]
     vec(y) .= vec(q) .- s
     y[pin] = x[pin]

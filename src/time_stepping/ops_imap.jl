@@ -30,6 +30,33 @@ Shared haloed-field machinery is in `ops_common.jl`.
 # (the property `test_Q` checks), so `P` is symmetric as well as idempotent.
 
 """
+    BodySpread(cells, weights)
+
+The operator `M⁻¹Rᵢ` for one velocity component of a static body: marker forces to grid
+cells. `cells` are the linear indices of the cells the body touches, and column `c` of
+`weights` holds the markers that reach `cells[c]`. Going cell by cell lets threads write
+without conflicts.
+"""
+struct BodySpread{T}
+    cells::Vector{Int}
+    weights::SparseMatrixCSC{T,Int}
+end
+
+# vᵢ ← vᵢ - M⁻¹Rᵢ λᵢ
+function _subtract_spread!(vᵢ, S::BodySpread, λᵢ)
+    (; cells, weights) = S
+    rows, vals = rowvals(weights), nonzeros(weights)
+    Threads.@threads :static for c in eachindex(cells)
+        s = zero(eltype(λᵢ))
+        @inbounds for k in nzrange(weights, c)
+            s += vals[k] * λᵢ[rows[k]]
+        end
+        vᵢ[cells[c]] -= s
+    end
+    vᵢ
+end
+
+"""
     ManifoldProjection(backend, grid, reg, n_ib)
 
 Precomputed constraint projector for the `IMAP` formulation,
@@ -53,12 +80,17 @@ kills `range(M⁻¹R)`, not `range(R)`.
     pressure operator `B = Gᵀ(P M⁻¹)G` in particular — the mass division must come
     **first** and the projection second.
 
-`P` is never assembled. What *is* assembled is the small dense Gram matrix
-`RᵀR = E Eᵀ`, which is only `(N·n_b)` square — the same size regime as the
-`FastIBPM` coupling matrix, and built the same way: apply `E Eᵀ` to each unit
-vector in turn ([`B_inverse_rigid`](@ref) does this for `B`). For a **static
-body** `R` never changes, so the Cholesky factorization is computed once here
-and reused by every [`P_mul!`](@ref) for the rest of the run.
+`P` is never assembled. What *is* assembled is the Gram matrix `RᵀM⁻¹R`, once: for a
+**static body** `R` never changes, so its factorization is reused by every
+[`P_mul!`](@ref) for the rest of the run. It is cheap for two reasons:
+
+  - `R` spreads each force component onto its own staggered grid, so the Gram matrix is
+    **block diagonal**: one `n_b × n_b` matrix per component.
+  - two markers interact only if their delta-function stencils overlap, so each block is
+    **sparse**, with a number of nonzeros per row that does not grow with `n_b`.
+
+`M⁻¹R` is stored as well, cell by cell, so spreading can be threaded and only touches the
+cells near the body.
 
 Note this is the whole of IMAP's body coupling: because no boundary force is an
 unknown, there is no `(N·n_b)`-sized Krylov solve per step — only this one
@@ -72,42 +104,32 @@ back-substitution per projection.
     same assumption the `IBPM` regularization already makes.
 
 # Fields
-- `chol` : Cholesky factorization of the Gram matrix `RᵀR = E Eᵀ`.
-- `reg`  : the regularization structure defining `E`/`Eᵀ` (held by reference, so
-  a future moving-body variant can refactorize in place against updated weights).
-- `λ`    : body-space scratch holding the constraint multiplier `(RᵀR)⁻¹Rᵀv`.
-- `q`    : haloed velocity scratch holding the correction `R λ`.
+- `gram`   : the Gram matrix block of each velocity component (sparse).
+- `chol`   : their sparse Cholesky factorizations.
+- `spread` : `M⁻¹R` for each component, see [`BodySpread`](@ref).
+- `reg`    : the regularization structure defining `E`/`Eᵀ` (held by reference).
+- `λ`      : body-space scratch holding the constraint multiplier `(RᵀM⁻¹R)⁻¹Rᵀv`.
+- `μ`      : one vector per component, right-hand side of the Gram solves.
+
+CPU only.
 """
-struct ManifoldProjection{C,R<:Reg,Vb,Q,G<:AbstractGrid}
+struct ManifoldProjection{N,T,C,R<:Reg,Vb}
+    gram::NTuple{N,SparseMatrixCSC{T,Int}}
     chol::C
+    spread::NTuple{N,BodySpread{T}}
     reg::R
     λ::Vb
-    q::Q
-    grid::G
+    μ::NTuple{N,Vector{T}}
 end
 
 function ManifoldProjection(backend, grid::AbstractGrid{N,T}, reg::Reg, n_ib) where {N,T}
-    n = N * n_ib
-    gram = KernelAbstractions.zeros(backend, T, n, n)
     λ = KernelAbstractions.zeros(backend, SVector{N,T}, n_ib)
     q = Ainv_zeros(backend, grid)
-
-    # Column j of the Gram matrix is Rᵀ M⁻¹ R eⱼ: spread the unit body vector,
-    # divide by the mass, interpolate back. `_mass_divide!` is a no-op on a
-    # uniform grid, where this reduces to the plain `RᵀR`.
-    e = KernelAbstractions.zeros(backend, T, n)
-    let eb = reinterpret(SVector{N,T}, e)
-        for j in 1:n
-            @. e = ifelse((1:n) == j, 1, 0)
-            regularize!(q, reg, eb)          # q = R eⱼ
-            _mass_divide!(q, grid)           # q = M⁻¹ R eⱼ
-            interpolate_body!(λ, reg, q)     # λ = Rᵀ M⁻¹ R eⱼ
-            @view(gram[:, j]) .= reinterpret(T, λ)
-        end
-    end
+    blocks = ntuple(i -> _body_block(q[i], reg, grid, i, n_ib), N)
+    gram = map(b -> b.gram, blocks)
 
     chol = try
-        cholesky!(Hermitian(gram))
+        map(G -> cholesky(Symmetric(G)), gram)
     catch err
         err isa PosDefException || rethrow()
         throw(
@@ -121,8 +143,36 @@ function ManifoldProjection(backend, grid::AbstractGrid{N,T}, reg::Reg, n_ib) wh
         )
     end
 
-    ManifoldProjection(chol, reg, λ, q, grid)
+    μ = ntuple(_ -> zeros(T, n_ib), N)
+    ManifoldProjection(gram, chol, map(b -> b.spread, blocks), reg, λ, μ)
 end
+
+# Gram block RᵢᵀM⁻¹Rᵢ and spreading operator M⁻¹Rᵢ of component `i`. `qᵢ` only provides the
+# array layout. Rᵢᵀ is stored by grid cell, over the interior cells that the body touches.
+function _body_block(qᵢ, reg::Reg, grid::AbstractGrid{N,T}, i, n_ib) where {N,T}
+    interior = CartesianIndices(_interior_range(qᵢ))
+    lin = LinearIndices(qᵢ)
+    stencil = CartesianIndices(axes(reg.weights)[1:N])
+    offset = CartesianIndex(ntuple(_ -> support(reg.delta) + 1, N))
+    cell, marker, weight = Int[], Int[], T[]
+    for ib in 1:n_ib, K in stencil
+        w = reg.weights[K, ib, i]
+        I = CartesianIndex(Tuple(reg.I[ib, i])) - offset + K
+        (iszero(w) || !(I in interior)) && continue
+        push!(cell, lin[I])
+        push!(marker, ib)
+        push!(weight, w)
+    end
+    cells = sort!(unique(cell))
+    Rt = sparse(marker, searchsortedfirst.(Ref(cells), cell), weight, n_ib, length(cells))
+    cart = CartesianIndices(qᵢ)
+    m⁻¹ = T[_inverse_mass(grid, i, cart[c]) for c in cells]
+    MRt = Rt * Diagonal(m⁻¹)
+    (; gram=MRt * Rt', spread=BodySpread(cells, MRt))
+end
+
+_inverse_mass(::AbstractGrid{N,T}, i, I) where {N,T} = one(T)
+_inverse_mass(grid::StretchedGrid, i, I) = 1 / mass(grid, i, I)
 
 """
     constraint_multiplier!(λ, P::ManifoldProjection, v)
@@ -143,10 +193,14 @@ multipliers recover `f̃` for free — see `recover_force!`.
 The updated body-space vector `λ`.
 """
 function constraint_multiplier!(λ, P::ManifoldProjection, v)
-    T = eltype(eltype(λ))
     interpolate_body!(λ, P.reg, v)                  # λ = Rᵀ v
-    ldiv!(P.chol, reinterpret(T, λ))                # λ = (RᵀR)⁻¹ Rᵀ v
-    λ
+    _single_blas_thread() do                        # one component per Julia thread
+        Threads.@threads :static for i in eachindex(P.μ)
+            P.μ[i] .= getindex.(λ, i)
+            P.μ[i] .= P.chol[i] \ P.μ[i]            # μᵢ = (RᵢᵀM⁻¹Rᵢ)⁻¹ Rᵢᵀ v
+        end
+    end
+    λ .= SVector.(P.μ...)
 end
 
 """
@@ -156,11 +210,9 @@ Apply the constraint projection `v ← P v` in place, matrix-free:
 
     P v = v - R (RᵀR)⁻¹ Rᵀ v
 
-(the document's Eq. 3). Evaluated right-to-left as
-[`interpolate_body!`](@ref) → Cholesky back-substitution →
-[`regularize!`](@ref) → subtract, so the only grid-sized work is one
-interpolation, one spread and one subtraction; the solve itself is `(N·n_b)`
-square.
+(the document's Eq. 3, with `M` the mass on a stretched grid). Evaluated right-to-left as
+[`interpolate_body!`](@ref) → sparse Cholesky solve per component → spread and subtract.
+Only the cells near the body are read or written.
 
 `v` is a haloed velocity field ([`Ainv_zeros`](@ref)); only its interior is
 modified, so a zero halo stays zero.
@@ -173,15 +225,9 @@ may read it (it is overwritten by the next projection), which is how
 The projected field `v`.
 """
 function P_mul!(v, P::ManifoldProjection)
-    constraint_multiplier!(P.λ, P, v)               # λ = (Rᵀ M⁻¹ R)⁻¹ Rᵀ v
-    regularize!(P.q, P.reg, P.λ)                    # q = R λ   (also zeroes the halo)
-    _mass_divide!(P.q, P.grid)                      # q = M⁻¹ R λ   (no-op if uniform)
-
+    constraint_multiplier!(P.λ, P, v)               # λ = (Rᵀ M⁻¹ R)⁻¹ Rᵀ v, also in P.μ
     for i in eachindex(v)
-        vi, qi = v[i], P.q[i]
-        backend = get_backend(vi)
-        R = CartesianIndices(_interior_range(vi))
-        @loop backend (I in R) vi[I] -= qi[I]
+        _subtract_spread!(v[i], P.spread[i], P.μ[i])    # v ← v - M⁻¹ R λ
     end
     v
 end

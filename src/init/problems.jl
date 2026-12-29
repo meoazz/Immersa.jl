@@ -408,7 +408,7 @@ is exactly what Taira & Colonius do, and it is why a static `IBPM` problem canno
 reuse the `FastIBPM` precompute shortcut.
 
 `IMAP` splits the difference: its body-sized operator is the Gram matrix `RᵀR`,
-which is `N·n_b` square and therefore *is* precomputable in the `FastIBPM` style,
+which is `N·n_b` square and sparse, and therefore *is* precomputable,
 while the remaining pressure system is grid-sized and stays iterative.
 
 `coupling_tol`, when given, sets the absolute tolerance of the iterative solve;
@@ -537,8 +537,8 @@ end
 `IMAP` method: build the manifold projector for the current geometry and pair it
 with the pressure-solve settings (see [`IMAPCoupling`](@ref)).
 
-The projector's Gram matrix `RᵀR` is `N·n_b` square, so for a **static body** it
-is assembled and Cholesky-factored once here and reused every step — IMAP's
+The projector's Gram matrix `RᵀR` is `N·n_b` square and sparse, so for a **static body**
+it is assembled and Cholesky-factored once here and reused every step — IMAP's
 analogue of the `FastIBPM` precompute, and the reason the formulation carries no
 body-sized Krylov solve at all.
 
@@ -982,8 +982,12 @@ function (op::CNAB_Binv_Iterative{T})(
     x .= vec(no_offset_view(φ))
     x[pin] = 0
 
-    cg!(x, Bmap, b; abstol=op.abstol, reltol=op.reltol, maxiter=op.maxiter,
-        Pl=preconditioner_Pl(op.precond))
+    # The operator and the preconditioner use the Julia threads; BLAS threads for CG's own
+    # vector operations would compete with them.
+    _single_blas_thread() do
+        cg!(x, Bmap, b; abstol=op.abstol, reltol=op.reltol, maxiter=op.maxiter,
+            Pl=preconditioner_Pl(op.precond))
+    end
 
     vec(no_offset_view(φ)) .= x
     φ

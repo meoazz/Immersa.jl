@@ -24,6 +24,7 @@ module Immersa
 # EllipsisNotation simplifies array slicing and broadcasting syntax.
 
 using LinearAlgebra
+using SparseArrays
 using StaticArrays
 using StaticArrays: SOneTo
 using OffsetArrays
