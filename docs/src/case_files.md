@@ -55,13 +55,13 @@ parameter can never be silently ignored.
 |:--------------|:---------------------|:-----------------------------|:---------:|
 | `"FastIBPM"`  | uniform, multi-level | static, moving, deformable   | 2D, 3D    |
 | `"IBPM"`      | uniform, stretched   | static, moving               | 2D        |
-| `"IMAP"`      | uniform, stretched   | static only                  | 2D        |
+| `"IMAP"`      | uniform, stretched   | static only                  | 2D, 3D    |
 
 With IMAP, set `spacing` close to 1: markers much denser than the grid make its
 projector singular. The optional key `viscous` selects how the viscous term is advanced:
 `"cn"` (the default on a uniform grid), `"euler"` (the default on a stretched grid) or
-`"ab2"`. The last two are explicit and limit the time step: in 2D, `dt / (Re h²)` must
-stay below 1/4 for `"euler"` and 1/8 for `"ab2"`.
+`"ab2"`. The last two are explicit and limit the time step: `dt / (Re h²)` must
+stay below 1/4 for `"euler"` and 1/8 for `"ab2"` in 2D (1/6 and 1/12 in 3D).
 
 ## User-defined motion
 
@@ -106,8 +106,8 @@ julia --project=examples examples/post_proc/body_time_series.jl  examples/cylind
 Open `fluid_level1.pvd` and `body.pvd` in ParaView.
 
 - **Fluid:** one rectilinear grid per snapshot. In 2D it holds vorticity on the nodes
-  and velocity (and `p` for IBPM and IMAP) at the cell centres; in 3D velocity and vorticity at
-  the cell centres. Only the finest level is exported by default; use `--levels=1,2`
+  and velocity (and `p` for IBPM and IMAP) at the cell centres; in 3D velocity and
+  vorticity (and `p` for IMAP) at the cell centres. Only the finest level is exported by default; use `--levels=1,2`
   or `--levels=all` for the others (level 1 = finest).
 - **Body:** the markers at each snapshot, with the force of the fluid on each marker
   and the body number. In 2D each body is a polyline (open for plates); in 3D a
@@ -117,17 +117,18 @@ Open `fluid_level1.pvd` and `body.pvd` in ParaView.
 
 ## 3D cases
 
-A three-entry `freestream` makes the case 3D. Currently supported: FastIBPM, rigid
-bodies (`shape = "sphere"` or `points_file`), static or translating/oscillating
-(no 3D rotation yet). See `examples/sphere_Re100` and `examples/moving_sphere_Re100`.
+A three-entry `freestream` makes the case 3D. Currently supported: rigid bodies
+(`shape = "sphere"` or `points_file`), static with FastIBPM or IMAP, or
+translating/oscillating with FastIBPM (no 3D rotation yet). See `examples/sphere_Re100`,
+`examples/sphere_Re100_IMAP` and `examples/moving_sphere_Re100`.
 
 - Marker spacing defaults to `spacing = 1.0` (in units of `h`); each marker carries
   an area weight of about `(spacing·h)²`.
 - Force coefficients use `[reference] area` (e.g. the frontal area πr² of a sphere).
-- A static body's coupling matrix is assembled once at start-up, with one 3D Poisson
+- FastIBPM: a static body's coupling matrix is assembled once at start-up, with one 3D Poisson
   solve per marker component: expect minutes to tens of minutes for ~10³ markers.
 - `solution.h5` stores every component on every level, each on its own staggered
-  points: `snapshots/omega_x|omega_y|omega_z|ux|uy|uz` with shape
+  points: `snapshots/omega_x|omega_y|omega_z|ux|uy|uz` (and `p` for IMAP) with shape
   `(n1, n2, n3, levels, n_snapshot)`, and their coordinates in
   `snapshots/coords/<field>/x|y|z` with shape `(n_d, levels)`.
 

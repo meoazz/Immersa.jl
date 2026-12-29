@@ -15,8 +15,8 @@ Case output.
                            snapshots/force                      force on each marker
                                                                   (N, n_markers, n_snapshot)
                          In 3D the snapshots hold every component on every level,
-                         each on its own staggered points:
-                           snapshots/omega_x, omega_y, omega_z, ux, uy, uz
+                         each on its own staggered points (IMAP has one level):
+                           snapshots/omega_x, omega_y, omega_z, ux, uy, uz, [p]
                              (n1, n2, n3, levels, n_snapshot)
                            snapshots/coords/<field>/x, y, z     (n_d, levels)
   <output>/restart_<step>.bin  checkpoints (`restart_every`), for [solver] restart_from
@@ -175,27 +175,38 @@ function create_field_datasets!(sg, sol::CNAB{2,T}, fields, n_snap) where {T}
     ω_buf
 end
 
-# 3D (FastIBPM): every ω and u component, with its own coordinates per level.
+# 3D: every ω and u component (and p for IMAP), with its own coordinates per level.
 const _COMPONENTS_3D = ("x", "y", "z")
 
-_fields_3d(st, lev, fields) = [
-    ("omega" in fields ? [("omega_$c", Loc_ω(i), st.ω[lev][i]) for (i, c) in enumerate(_COMPONENTS_3D)] : [])...,
-    ("u" in fields ? [("u$c", Loc_u(i), st.u[lev][i]) for (i, c) in enumerate(_COMPONENTS_3D)] : [])...,
-]
+# `ω_buf` is the vorticity work array of IMAP (single level); FastIBPM stores ω itself.
+function _fields_3d(sol, lev, fields, ω_buf)
+    st = sol.state
+    primitive = sol.prob.formulation isa IMAP
+    ω, u = primitive ? (ω_buf, st.u_full) : (st.ω[lev], st.u[lev])
+    [
+        ("omega" in fields ? [("omega_$c", Loc_ω(i), ω[i]) for (i, c) in enumerate(_COMPONENTS_3D)] : [])...,
+        ("u" in fields ? [("u$c", Loc_u(i), u[i]) for (i, c) in enumerate(_COMPONENTS_3D)] : [])...,
+        (primitive && "p" in fields ? [("p", Loc_p(), st.φ)] : [])...,
+    ]
+end
+
+_level_coord(grid::StretchedGrid, loc, r, lev) = coord(grid, loc, r)  # single level
+_level_coord(grid::Grid, loc, r, lev) = coord(grid, loc, r, lev)
 
 function create_field_datasets!(sg, sol::CNAB{3,T}, fields, n_snap) where {T}
     grid = sol.prob.grid
+    ω_buf = sol.prob.formulation isa IMAP ? grid_zeros(get_backend(sol.state.φ), grid, Loc_ω) : nothing
     cg = create_group(sg, "coords")
-    for (name, loc, a) in _fields_3d(sol.state, 1, fields)
+    for (name, loc, a) in _fields_3d(sol, 1, fields, ω_buf)
         d = create_dataset(sg, name, T, (size(a)..., grid.levels, n_snap))
         write_attribute(d, "firstindex", collect(first.(axes(a))))
         r = UnitRange.(axes(a))
         g = create_group(cg, name)
         for (dim, c) in enumerate(_COMPONENTS_3D)
-            g[c] = reduce(hcat, [collect(coord(grid, loc, r, lev)[dim]) for lev in 1:grid.levels])
+            g[c] = reduce(hcat, [collect(_level_coord(grid, loc, r, lev)[dim]) for lev in 1:grid.levels])
         end
     end
-    nothing
+    ω_buf
 end
 
 # IBPM and IMAP keep only velocity; recompute ω = ∇×u for output (as cylinder_PV.jl did).
@@ -266,7 +277,8 @@ function write_snapshot!(out::CaseOutput{N}, sol::CNAB, k) where {N}
     st = sol.state
     nv(a) = Array(OffsetArrays.no_offset_view(a))
     if N == 3
-        for lev in eachindex(st.ω), (name, _, a) in _fields_3d(st, lev, out.fields)
+        isnothing(out.ω_buf) || !("omega" in out.fields) || _primitive_vorticity!(out.ω_buf, sol)
+        for lev in 1:sol.prob.grid.levels, (name, _, a) in _fields_3d(sol, lev, out.fields, out.ω_buf)
             sg[name][:, :, :, lev, k] = nv(a)
         end
         return nothing

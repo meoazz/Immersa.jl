@@ -17,7 +17,9 @@ cell corners (nodes):
     2D  vorticity (point data, it lives on the nodes), velocity and p (cell data;
         the staggered u, v are averaged to the cell centres)
     3D  velocity and vorticity (cell data, every component averaged to the centres)
-Works for FastIBPM (multi-level), IBPM (one level, uniform or stretched) and 3D runs.
+        and p (cell data)
+Works for FastIBPM (multi-level), IBPM and IMAP (one level, uniform or stretched), and
+for 3D runs.
 =#
 
 using HDF5
@@ -152,6 +154,9 @@ function export_3d(h5, levels, out, time)
             if has_ω
                 vtk["vorticity", VTKCellData()] =
                     Tuple(to_cells(sg["omega_$c"][:, :, :, lev, k], ncells) for c in COMPONENTS)
+            end
+            if has("p")
+                vtk["p", VTKCellData()] = to_cells(sg["p"][:, :, :, lev, k], ncells)
             end
             pvd[time[k]] = vtk
             progress(k, length(time))

@@ -396,7 +396,58 @@ function test_imap()
         load_error(stretched(imap_case(BASE; solver="viscous = \"cn\"")) * CYLINDER))
     @test occursin("only available with formulation = \"IMAP\"",
         load_error(replace(BASE, "dt      = 0.01" => "dt = 0.01\nviscous = \"cn\"") * CYLINDER))
-    @test occursin("3D cases currently support only", load_error(imap_case(replace(BASE_3D, "dt      = 0.02" => "dt      = 0.01"))))
+    @test occursin("3D cases support only", load_error(replace(BASE_3D, "dt      = 0.02" => "dt = 0.02\nformulation = \"IBPM\"")))
+end
+
+function test_imap_3d()
+    uniform = replace(BASE_3D, "levels = 2" => "levels = 1",
+        "dt      = 0.02" => "dt = 0.02\nformulation = \"IMAP\"",
+        "log_every      = 0" => "log_every = 0\nfields = [\"omega\", \"u\", \"p\"]")
+    stretched3 = replace(uniform,
+        "h      = 0.1\nlimits = [[-1.2, 2.0], [-1.2, 1.2], [-1.2, 1.2]]\nlevels = 1" => """
+        type   = "stretched"
+        h      = 0.1
+        core   = [[-0.8, 0.8], [-0.8, 0.8], [-0.8, 0.8]]
+        extent = [[-2.0, 3.0], [-2.0, 2.0], [-2.0, 2.0]]
+        growth = 1.2""")
+    for text in (uniform, stretched3)
+        mktempdir() do dir
+            sol = quiet_run(write_case(dir, text))
+            grid = sol.prob.grid
+            @test sol.prob.formulation isa Immersa.IMAP
+            @test grid isa (text === uniform ? Grid : StretchedGrid)
+            @test noslip_residual(sol) < 1e-12
+            F = surface_force_sum(sol)
+            @test F[1] > 0
+            @test abs(F[2]) < 1e-2 * F[1] && abs(F[3]) < 1e-2 * F[1]
+            h5open(joinpath(dir, "output", "solution.h5")) do f
+                @test read(f["all/Cd"])[end] ≈ F[1] / (0.5 * 0.5026548245743669)
+                for name in ("omega_x", "omega_y", "omega_z", "ux", "uy", "uz", "p")
+                    d = read(f["snapshots/$name"])
+                    @test size(d)[4:5] == (1, 2)             # one level, steps 1 and 3
+                    @test all(isfinite, d) && any(!iszero, d)
+                    for (k, c) in enumerate(("x", "y", "z"))
+                        x = read(f["snapshots/coords/$name/$c"])
+                        @test size(x) == (size(d, k), 1) && issorted(x)
+                    end
+                end
+                # ω really is ∇×u at the written coordinates (Δu/Δx across each edge).
+                get(n) = read(f["snapshots/$n"])[:, :, :, 1, end]
+                X(n, c) = read(f["snapshots/coords/$n/$c"])[:, 1]
+                u, v, ω = get("ux"), get("uy"), get("omega_z")
+                at(n, c, x) = only(findall(y -> isapprox(y, x; atol=1e-10), X(n, c)))
+                i, j, k = size(ω) .÷ 2 .+ (3, 2, 0)
+                x, y, z = X("omega_z", "x")[i], X("omega_z", "y")[j], X("omega_z", "z")[k]
+                jv, iu = at("uy", "y", y), at("ux", "x", x)
+                iv, ju = searchsortedlast(X("uy", "x"), x), searchsortedlast(X("ux", "y"), y)
+                kv, ku = at("uy", "z", z), at("ux", "z", z)
+                dvdx = (v[iv+1, jv, kv] - v[iv, jv, kv]) / (X("uy", "x")[iv+1] - X("uy", "x")[iv])
+                dudy = (u[iu, ju+1, ku] - u[iu, ju, ku]) / (X("ux", "y")[ju+1] - X("ux", "y")[ju])
+                @test abs(ω[i, j, k]) > 1e-3
+                @test ω[i, j, k] ≈ dvdx - dudy
+            end
+        end
+    end
 end
 
 function run_all()
@@ -411,6 +462,7 @@ function run_all()
     @testset "3D moving sphere" test_3d_moving()
     @testset "trailing-edge tracking" test_tip_tracking()
     @testset "IMAP" test_imap()
+    @testset "IMAP 3D" test_imap_3d()
 end
 
 end # module

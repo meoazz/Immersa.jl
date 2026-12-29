@@ -39,6 +39,7 @@ documented in `examples/case_template.toml`, which is also the starting point fo
 - **osc_plate:** oscillating rigid plate.
 - **tandem_airfoils:** two airfoils in tandem.
 - **sphere_Re100 / moving_sphere_Re100:** 3D sphere, Re = 100, static and translating.
+- **sphere_Re100_IMAP:** 3D static sphere, Re = 100, manifold-projection (IMAP) formulation on a stretched grid.
 
 ## Quick Start
 From a clone of the repository, run the cylinder example:

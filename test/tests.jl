@@ -1278,17 +1278,32 @@ function test_B_imap(array, ::Val{3})
     nothing
 end
 
-function test_B_imap_stretched(array, ::Val{2}; dt=0.005)
-    backend = _backend(array)
-    T = Float64
+# Stretched grid and closed body (circle or sphere, inside the uniform core) shared by the
+# IMAP stretched-grid tests.
+function _imap_stretched_case(array, ::Val{2}; nb, growth)
     grid = StretchedGrid(;
-        dx_min=0.05, core=[-0.8 0.8; -0.8 0.8], growth=1.2, extent=[-3.0 3.0; -3.0 3.0]
+        dx_min=0.05, core=[-0.8 0.8; -0.8 0.8], growth, extent=[-3.0 3.0; -3.0 3.0]
     )
-    nb = 20
     xb = (array ∘ map)(range(0, 2π, nb + 1)[1:(end-1)]) do t
         SVector(0.5cos(t), 0.5sin(t))
     end
-    reg = Immersa.Reg(backend, T, Immersa.DeltaYang3S(), nb, Val(2))
+    grid, xb, fill(2π * 0.5 / nb, nb)
+end
+
+function _imap_stretched_case(array, ::Val{3}; nb, growth)
+    grid = StretchedGrid(;
+        dx_min=0.1, core=repeat([-0.8 0.8], 3), growth, extent=repeat([-3.0 3.0], 3)
+    )
+    x, w = Immersa.sphere_points(0.5, zeros(3), sqrt(π / nb))
+    grid, array(x), w
+end
+
+function test_B_imap_stretched(array, ::Val{N}; dt=0.005) where {N}
+    backend = _backend(array)
+    T = Float64
+    grid, xb, _ = _imap_stretched_case(array, Val(N); nb=N == 2 ? 20 : 80, growth=1.2)
+    nb = length(xb)
+    reg = Immersa.Reg(backend, T, Immersa.DeltaYang3S(), nb, Val(N))
     Immersa.update_weights!(reg, grid, xb, eachindex(xb))
     proj = Immersa.ManifoldProjection(backend, grid, reg, nb)
     work = Immersa.B_work(backend, grid)
@@ -1352,20 +1367,15 @@ function test_B_imap_stretched(array, ::Val{2}; dt=0.005)
     nothing
 end
 
-test_B_imap_stretched(array, ::Val{3}) = nothing   # 2D first, per the plan
-
-function test_cnab_imap_stretched(array, ::Val{2}; Re=40.0, dt=0.01, nsteps=12)
+function test_cnab_imap_stretched(array, ::Val{N}; Re=40.0, dt=0.01, nsteps=N == 2 ? 12 : 6) where {N}
     backend = _backend(array)
     T = Float64
-    grid = StretchedGrid(;
-        dx_min=0.05, core=[-0.8 0.8; -0.8 0.8], growth=1.3, extent=[-3.0 3.0; -3.0 3.0]
-    )
-    nb = 40                                     # even ⇒ body symmetric about y = 0
-    xb = (array ∘ map)(range(0, 2π, nb + 1)[1:(end-1)]) do t
-        SVector(0.5cos(t), 0.5sin(t))
-    end
-    body = StaticBody(xb, fill(2π * 0.5 / nb, nb))
-    prob = IBProblem(grid, body, T(Re), UniformFlow(t -> SVector{2,T}(1, 0)), IMAP())
+    # 2D: an even count makes the body symmetric about y = 0. The sphere markers are only
+    # nearly symmetric, hence the looser side-force bound below.
+    grid, xb, ds = _imap_stretched_case(array, Val(N); nb=N == 2 ? 40 : 200, growth=1.3)
+    body = StaticBody(xb, ds)
+    U = SVector{N,T}(ntuple(d -> d == 1, N))
+    prob = IBProblem(grid, body, T(Re), UniformFlow(t -> U), IMAP())
     sol = CNAB(prob; dt, backend, delta=Immersa.DeltaYang3S())
 
     function divnorm(sol)
@@ -1375,8 +1385,8 @@ function test_cnab_imap_stretched(array, ::Val{2}; Re=40.0, dt=0.01, nsteps=12)
     end
 
     # The viscous number must sit inside the explicit-Euler stability limit
-    # 1/(2N) = 0.25, or this test is measuring a blow-up rather than the scheme.
-    @test (1 / Re) * dt / 0.05^2 < 0.25
+    # 1/(2N), or this test is measuring a blow-up rather than the scheme.
+    @test (1 / Re) * dt / grid.dx_min^2 < 1 / (2N)
 
     @test noslip_residual(sol) < 1e-12          # projected initial condition
 
@@ -1397,7 +1407,7 @@ function test_cnab_imap_stretched(array, ::Val{2}; Re=40.0, dt=0.01, nsteps=12)
     f = surface_force_sum(sol)
     @test all(isfinite, f)
     @test f[1] > 0
-    @test abs(f[2]) < 1e-3 * abs(f[1])
+    @test all(abs(f[d]) < (N == 2 ? 1e-3 : 1e-2) * abs(f[1]) for d in 2:N)
 
     # The flow is developing — a frozen solver would satisfy everything above.
     @test maximum(abs, no_offset_view(sol.state.φ)) > 0
@@ -1405,20 +1415,13 @@ function test_cnab_imap_stretched(array, ::Val{2}; Re=40.0, dt=0.01, nsteps=12)
     nothing
 end
 
-test_cnab_imap_stretched(array, ::Val{3}) = nothing   # 2D first, per the plan
-
-function test_imap_solve_stretched(array, ::Val{2}; dt=0.005)
+function test_imap_solve_stretched(array, ::Val{N}; dt=0.005) where {N}
     backend = _backend(array)
     T = Float64
-    grid = StretchedGrid(;
-        dx_min=0.05, core=[-0.8 0.8; -0.8 0.8], growth=1.2, extent=[-3.0 3.0; -3.0 3.0]
-    )
-    nb = 20
-    xb = (array ∘ map)(range(0, 2π, nb + 1)[1:(end-1)]) do t
-        SVector(0.5cos(t), 0.5sin(t))
-    end
-    body = StaticBody(xb, fill(2π * 0.5 / nb, nb))
-    prob = IBProblem(grid, body, T(40), UniformFlow(t -> SVector{2,T}(1, 0)), IMAP())
+    grid, xb, ds = _imap_stretched_case(array, Val(N); nb=N == 2 ? 20 : 80, growth=1.2)
+    body = StaticBody(xb, ds)
+    U = SVector{N,T}(ntuple(d -> d == 1, N))
+    prob = IBProblem(grid, body, T(40), UniformFlow(t -> U), IMAP())
     sol = CNAB(prob; dt, backend, delta=Immersa.DeltaYang3S())
 
     # 1. The grid picks the scheme: a stretched grid needs an explicit viscous
@@ -1456,8 +1459,6 @@ function test_imap_solve_stretched(array, ::Val{2}; dt=0.005)
 
     nothing
 end
-
-test_imap_solve_stretched(array, ::Val{3}) = nothing   # 2D first, per the plan
 
 function test_imap_setup(array, grid::Grid{N}, xb, ds) where {N}
     backend = _backend(array)

@@ -22,6 +22,7 @@ which is also the starting point for a new case (see [Case files](@ref)).
 | `osc_plate`                | 2D  | FastIBPM    | Oscillating rigid plate                                               |
 | `tandem_airfoils`          | 2D  | FastIBPM    | Two airfoils in tandem                                                |
 | `sphere_Re100`             | 3D  | FastIBPM    | Static sphere, Re = 100                                               |
+| `sphere_Re100_IMAP`        | 3D  | IMAP        | Static sphere, Re = 100, on a stretched grid                          |
 | `moving_sphere_Re100`      | 3D  | FastIBPM    | Translating sphere, Re = 100                                          |
 
 Check the `[solver] formulation` key of each `case.toml` for the formulation it uses.

@@ -244,8 +244,8 @@ function load_case(path::AbstractString)
     dim in (2, 3) || config_error("[flow] `freestream` must have 2 or 3 entries (sets the problem dimension)")
 
     solver = parse_solver(subsection(top, "solver"; required=true), dir)
-    dim == 3 && solver.formulation != "FastIBPM" &&
-        config_error("3D cases currently support only [solver] formulation = \"FastIBPM\"")
+    dim == 3 && solver.formulation == "IBPM" &&
+        config_error("3D cases support only [solver] formulation = \"FastIBPM\" or \"IMAP\"")
     grid = parse_grid(subsection(top, "grid"; required=true), dim, solver)
     bodies = parse_bodies(get(raw, "body", nothing), dim, dir, solver)
     ic = parse_initial_condition(subsection(top, "initial_condition"), dim, solver)
