@@ -484,39 +484,29 @@ The fourth field, `viscous`, selects how the viscous term is discretized:
   little; `:ab2` costs a factor of two but keeps second-order accuracy.
 
 The third field, `symmetric`, selects the projected viscous series (see
-`Ainv_IMAP!`): `true` (default) uses `Σ(a P L P)ᵏ`, making the pressure operator
-SPD and the solve a CG; `false` uses the literal `Σ(a P L)ᵏ`, which is
-nonsymmetric on its own and falls back to BiCGStab(ℓ). It is stored here rather
+`Ainv_IMAP!`): `true` (default) uses `Σ(a P L P)ᵏ` and solves for the pressure with
+CG; `false` uses the literal `Σ(a P L)ᵏ` and solves with BiCGStab(ℓ). The pressure
+operator is symmetric with either series (see the note below), so CG would also be
+valid for `false`; the solver choice is conservative. It is stored here rather
 than passed per call so the prediction step and the pressure solve cannot
 disagree about which operator `A` is.
 
-!!! note "Why the default is `true` even though the operators are equal"
-    With the pressure gradient projected (always, since `B_mul!` applies `P G`),
-    the two series *coincide mathematically*: `(a P L)ᵏx = (a P L P)ᵏx` whenever
-    `P x = x`, and `B = GᵀBᴺPG` is symmetric either way, since the `P G` on the
-    right and `Gᵀ` on the left already supply the projections. Measured, the two
-    give the same result to `1e-16`.
+!!! note "The two series are equivalent for a static body"
+    Since `P² = P`, `(a P L P)ᵏx = (a P L)ᵏx` whenever `P x = x`. For a static body
+    this always holds: the inputs are `P G φ` in the pressure solve and correction,
+    and `r1` in the prediction, where `qⁿ` satisfies no-slip. The two series then
+    agree to roundoff, and the symmetrization is not needed: it costs one extra
+    projection per application of `Bᴺ`.
 
-    They are *not* equal in finite precision, and the difference is worth about
-    25% of the run time. Re-projecting the series input makes every matvec land
-    in exactly the same subspace, so CG sees a consistent operator; without it,
-    each matvec carries a small iterate-dependent residue at roundoff level.
-    Cold-started, this is irrelevant (451 matvecs either way — the residual has
-    to fall from `‖b‖` to the tolerance, a range in which `1e-16` noise does not
-    matter). Warm-started from the previous step's pressure, which is what
-    production runs do, the residual to be reduced is already small and the noise
-    is comparatively much closer to it: 415 matvecs with the extra projection
-    against 665 without, from an identical state and warm start. The extra `P`
-    costs ~9% per matvec and saves ~35% of them.
+    When comparing the two, note that `symmetric` also switches the Krylov method
+    (CG or BiCGStab(ℓ)), so a difference in iterations or run time is not the effect
+    of the extra projection alone.
 
-    A moving body is a genuinely open case rather than a second argument for
-    symmetrizing. `R` changes between steps, so `qⁿ` lies on the *previous*
-    step's manifold and `P x = x` fails; the two series are then different
-    operators — the literal one is the faithful Neumann series for
-    `A = (1/Δt)I - ½PL` as defined, the symmetrized one inverts
-    `(1/Δt)I - ½PLP` — and which is wanted is a formulation question, not a
-    solver one. Note the numerical argument above does not transfer either, since
-    the extra projection is no longer a mathematical no-op there.
+    For a moving body `R` changes between steps, so `qⁿ` lies on the *previous*
+    step's manifold and `P x = x` fails. The two series are then different
+    operators: the literal one is the Neumann series for `A = (1/Δt)I - ½PL` as
+    defined, the symmetrized one inverts `(1/Δt)I - ½PLP`. Which one is wanted is a
+    formulation question.
 
     What does *not* change is the solve: `B = GᵀBᴺPG` is symmetric positive
     definite with either series, moving body or not, because the `PG` on the
@@ -894,10 +884,11 @@ the pressure DOF `op.pin` is pinned exactly as in the `IBPM` method.
 
 The Krylov method follows `symmetric`:
 
-  - `true` (default) — `Bᴺ = Σ(a P L P)ᵏ` is symmetric, so `B` is SPD once pinned
-    and **CG** applies, as for `IBPM`.
-  - `false` — `Bᴺ = Σ(a P L)ᵏ` is not, so this falls back to **BiCGStab(ℓ)**, the
-    method the `FastIBPM` coupling uses for the same reason.
+  - `true` (default) — `Bᴺ = Σ(a P L P)ᵏ`, solved with **CG**.
+  - `false` — `Bᴺ = Σ(a P L)ᵏ`, solved with **BiCGStab(ℓ)**.
+
+`B` is symmetric, and positive definite once pinned, with either series (see
+[`IMAPCoupling`](@ref)), so BiCGStab(ℓ) is a conservative choice, not a requirement.
 """
 function (op::CNAB_Binv_Iterative{T})(
     φ, rhs_φ, proj, work, form::IMAP;

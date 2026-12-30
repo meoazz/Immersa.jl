@@ -287,11 +287,9 @@ which holds for both call sites (the prediction's `r1` and the pressure solve's
 than one per Taylor term: it is implemented by projecting the running term once,
 up front.
 
-What the flag buys is *numerical*, and it is worth about 25% of the run time:
-re-projecting makes every matvec land in exactly the same subspace, so the
-warm-started CG sees a consistent operator instead of one perturbed at roundoff
-level from iterate to iterate. See the `IMAPCoupling` docstring for the
-measurements, and for the moving-body caveat.
+For a static body the flag therefore does not change the result. It only matters for
+the `:cn` series: with an explicit viscous term, as on stretched grids, there is no
+series. See the `IMAPCoupling` docstring for the moving-body caveat.
 
 # Arguments
 - `y`: output field (modified in-place).
