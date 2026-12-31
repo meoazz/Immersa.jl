@@ -496,7 +496,7 @@ end
 
 `StretchedGrid` method of the `IMAP` pressure-solve left-hand side:
 
-    B φ = Δt · Gᵀ (P M⁻¹) G φ = Δt · (P G)ᵀ M⁻¹ (P G) φ
+    B φ = Δt · Gᵀ (P M⁻¹) G φ = Δt · (Pᵀ G)ᵀ M⁻¹ (Pᵀ G) φ
 
 Symmetric positive semi-definite, and provably so: with
 `P = I - M⁻¹R(RᵀM⁻¹R)⁻¹Rᵀ`,
