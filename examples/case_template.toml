@@ -36,6 +36,7 @@ levels = 1                             # multi-domain levels; each doubles the e
 # --- type = "stretched" (IBPM or IMAP): uniform core + geometric growth
 # h      = 0.04                         # (required) cell size in the core
 # core   = [[-1.5, 1.5], [-1.5, 1.5]]   # (required) uniform region, must contain the bodies
+#                                       #   (IMAP: over their whole path, plus the delta support)
 # extent = [[-30.0, 30.0], [-30.0, 30.0]] # (required) far-field box
 # growth = 1.13                         # (required) cell-growth ratio
 # max_dx = inf                          # cap on the stretched cell size
@@ -80,7 +81,7 @@ center = [0.0, 0.0]
 #                           #   separated by spaces/commas; '#' starts a comment
 # closed = true             # 2D without ds: does the last point connect to the first?
 
-# --- Prescribed motion (FastIBPM or IBPM). Leave this section out for a static body.
+# --- Prescribed motion (all formulations). Leave this section out for a static body.
 #   [body.motion]
 #   type = "translate"           # translate | oscillate | pitch_heave | user
 #
@@ -124,7 +125,7 @@ center = [0.0, 0.0]
 formulation    = "FastIBPM" # FastIBPM (streamfunction-vorticity, the default if omitted)
                             #   | IBPM (primitive variables)
                             #   | IMAP (primitive variables, no-slip by projection;
-                            #           static bodies only)
+                            #           static or moving bodies, spacing close to 1)
 dt             = 0.002      # (required)
 t_final        = 10.0       # (required)
 delta          = "Yang3S2"  # discrete delta function, support radius in cells:
@@ -133,8 +134,8 @@ ab_order       = 2          # Adams-Bashforth order for the nonlinear term
 preconditioner = "auto"     # IBPM and IMAP: auto | none | jacobi; IMAP also fastdiag
                             #   auto: fastdiag (IMAP), jacobi (IBPM, stretched grid)
 # viscous      = "auto"     # IMAP only, viscous term: auto | cn | euler | ab2
-#                           #   auto: cn on a uniform grid, euler on a stretched one;
-#                           #   cn is not available on a stretched grid
+#                           #   auto: cn for static bodies on a uniform grid, else euler;
+#                           #   cn is not available with moving bodies or a stretched grid
 # coupling_tol = 1e-7       # tolerance of the iterative body coupling:
 #                           #   rigid moving bodies: absolute tolerance of the force solve
 #                           #     (FastIBPM: default 1e-7, BiCGStab; IBPM: default 1e-5, CG;

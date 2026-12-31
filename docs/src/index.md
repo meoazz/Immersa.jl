@@ -14,7 +14,7 @@ governed by the incompressible Navier–Stokes equations.
     uniform or stretched grid
     ([Taira & Colonius, 2007](https://doi.org/10.1016/j.jcp.2007.03.005)).
   - [`IMAP`](@ref Immersa.IMAP): primitive variables, with no-slip enforced by
-    projection instead of a boundary force. Static bodies only for now.
+    projection instead of a boundary force. Static and prescribed-motion bodies.
 - **Static, prescribed-motion and deformable bodies.** Prescribed deformations
   work in 2D and 3D. Strongly coupled FSI
   ([Goza & Colonius, 2017](https://doi.org/10.1016/j.jcp.2017.02.027)) is

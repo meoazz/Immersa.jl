@@ -14,8 +14,8 @@ init/
 
 - **Formulation tags**: [`FastIBPM`](@ref Immersa.FastIBPM) (streamfunction–vorticity),
   [`IBPM`](@ref Immersa.IBPM) (primitive variables) and
-  [`IMAP`](@ref Immersa.IMAP) (primitive variables, no-slip by projection; static
-  bodies only).
+  [`IMAP`](@ref Immersa.IMAP) (primitive variables, no-slip by projection;
+  static and prescribed-motion bodies).
 - **Freestream**: [`UniformFlow`](@ref Immersa.UniformFlow), a subtype of
   [`IrrotationalFlow`](@ref Immersa.IrrotationalFlow).
 - **Problem**: [`IBProblem`](@ref Immersa.IBProblem) groups the grid, body, Reynolds

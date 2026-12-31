@@ -64,8 +64,8 @@ Pages   = ["utils/array_pools.jl"]
 (coupling step) and `IMAP` (pressure step). [`NoPreconditioner`](@ref Immersa.NoPreconditioner) is the default.
 [`JacobiPreconditioner`](@ref Immersa.JacobiPreconditioner) uses an
 approximate diagonal of the system matrix `B` and pays off on stretched grids, where the mass matrix spans several
-orders of magnitude. [`FastDiagPreconditioner`](@ref Immersa.FastDiagPreconditioner), the default for `IMAP` on a stretched
-grid, inverts the pressure operator without the body exactly, one axis at a time. To add a strategy, define a new `AbstractPreconditioner`
+orders of magnitude. [`FastDiagPreconditioner`](@ref Immersa.FastDiagPreconditioner), the default for `IMAP`,
+inverts the pressure operator without the body exactly, one axis at a time. To add a strategy, define a new `AbstractPreconditioner`
 subtype and a [`preconditioner_Pl`](@ref Immersa.preconditioner_Pl) method.
 
 ```@autodocs

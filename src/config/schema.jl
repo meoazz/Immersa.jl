@@ -288,7 +288,7 @@ function parse_solver(s, dir)
     preconditioner = get_string(s, "preconditioner", "auto"; allowed=("auto", "none", "jacobi", "fastdiag"))
     preconditioner == "fastdiag" && formulation != "IMAP" &&
         config_error("[solver] preconditioner = \"fastdiag\" is only available with formulation = \"IMAP\"")
-    # IMAP: time discretization of the viscous term; "auto" follows the grid type.
+    # IMAP: time discretization of the viscous term; "auto" follows the grid and the body.
     haskey(s, "viscous") && formulation != "IMAP" &&
         config_error("[solver] `viscous` is only available with formulation = \"IMAP\"")
     viscous = get_string(s, "viscous", "auto"; allowed=("auto", "cn", "euler", "ab2"))
@@ -353,10 +353,12 @@ function parse_bodies(raw, dim, dir, solver)
     allunique(names) || config_error("[[body]] names must be unique, got $(names)")
     if solver.formulation == "IMAP"
         for b in bodies
-            b.model == "deformable" || !isnothing(b.motion) || continue
-            config_error("[body \"$(b.name)\"] prescribed motion and coupled FSI are not " *
-                         "supported for formulation = \"IMAP\" yet: use static bodies only, " *
-                         "or another formulation")
+            b.model == "deformable" &&
+                config_error("[body \"$(b.name)\"] coupled FSI is not supported for " *
+                             "formulation = \"IMAP\" yet: use formulation = \"FastIBPM\"")
+            !isnothing(b.motion) && solver.viscous == "cn" &&
+                config_error("[solver] viscous = \"cn\" is not available with a moving body " *
+                             "([body \"$(b.name)\"]): use \"euler\" or \"ab2\"")
         end
     end
     if any(b -> b.model == "deformable", bodies)

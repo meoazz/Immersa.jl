@@ -344,6 +344,7 @@ function CNAB(
     grid = prob.grid
     body = prob.body
     _check_body_support(body, prob.formulation)
+    check_body_path(prob, delta, (t0,))
 
     n_ib = point_count(body)
     n_structure = structure_var_count(body)

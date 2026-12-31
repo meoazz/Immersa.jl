@@ -174,8 +174,7 @@ function update_projection!(
     n_ib = length(P.λ)
     length(xs) == n_ib || throw(DimensionMismatch(
         "the projector has $n_ib markers, got $(length(xs)) positions"))
-    when = isnothing(t) ? "" : " at t = $t"
-    _check_body_inside(grid, P.reg.delta, xs, when)
+    _check_body_inside(grid, P.reg.delta, xs, t)
 
     update_weights!(P.reg, grid, xs, eachindex(xs))
     blocks = _single_blas_thread() do
@@ -187,7 +186,7 @@ function update_projection!(
         end
         map(fetch, tasks)
     end
-    all(b -> issuccess(b.chol), blocks) || throw(ArgumentError(_gram_error(when)))
+    all(b -> issuccess(b.chol), blocks) || throw(ArgumentError(_gram_error(_at_time(t))))
 
     P.gram = map(b -> b.gram, blocks)
     P.chol = map(b -> b.chol, blocks)
@@ -199,7 +198,10 @@ end
 _uniform_box(grid::Grid) = (gridcorner(grid), gridcorner(grid) + grid.h * grid.n)
 _uniform_box(grid::StretchedGrid) = (grid.core[:, 1], grid.core[:, 2])
 
-function _check_body_inside(grid::AbstractGrid, delta, xs, when)
+_at_time(::Nothing) = ""
+_at_time(t) = " at t = $t"
+
+function _check_body_inside(grid::AbstractGrid, delta, xs, t)
     lo, hi = _uniform_box(grid)
     h = gridstep(grid)
     r = (support(delta) - 1e-6) * h             # the edge itself is allowed, up to roundoff
@@ -207,9 +209,39 @@ function _check_body_inside(grid::AbstractGrid, delta, xs, when)
     isnothing(ib) && return nothing
     region = grid isa StretchedGrid ? "the uniform core of the grid" : "the domain"
     throw(ArgumentError(
-        "the body leaves $region$when: marker $ib is at $(Tuple(xs[ib])), and IMAP needs all " *
-        "markers at least $(support(delta)) cells (h = $h) inside $(Tuple(lo)) – $(Tuple(hi)). " *
-        "Enlarge it to contain the whole path of the body."))
+        "the body is not inside $region$(_at_time(t)): marker $ib is at $(Tuple(xs[ib])), and " *
+        "IMAP needs all markers at least $(support(delta)) cells (h = $h) inside $(Tuple(lo)) – $(Tuple(hi)). " *
+        "Enlarge it to contain the body, over its whole path if it moves."))
+end
+
+"""
+    check_body_path(prob::IBProblem, delta, times)
+
+Check that the body is placed where the formulation can handle it at each of the `times`, one
+per step, and throw an `ArgumentError` for the first one that fails. A static body is checked
+once. Only `IMAP` has a condition: every marker, with its delta-function stencil, must be
+inside the uniform core of a stretched grid, or inside the domain of a uniform one.
+"""
+check_body_path(prob::IBProblem, delta, times) =
+    _check_body_path(prob.formulation, prob.body, prob, delta, times)
+
+_check_body_path(::AbstractFormulation, body, prob, delta, times) = nothing
+
+function _check_body_path(::IMAP, body::AnyStaticBody, prob::IBProblem{N,T}, delta, _) where {N,T}
+    points = BodyPoints{N,T}(CPU(), point_count(body))
+    init_body_points!(points, body)
+    _check_body_inside(prob.grid, delta, points.x, nothing)
+end
+
+function _check_body_path(
+    ::IMAP, body::AbstractPrescribedBody, prob::IBProblem{N,T}, delta, times
+) where {N,T}
+    points = BodyPoints{N,T}(CPU(), point_count(body))
+    init_body_points!(points, body)
+    for (i, t) in enumerate(times)
+        update_body_points!(points, body, i, t)
+        _check_body_inside(prob.grid, delta, points.x, t)
+    end
 end
 
 # Gram block RᵢᵀM⁻¹Rᵢ and spreading operator M⁻¹Rᵢ of component `i`. `lin` holds the linear

@@ -1042,7 +1042,7 @@ function test_P_moving(array, grid::AbstractGrid{N}, xb; delta=Immersa.DeltaYang
     left = lo[1] + r - minimum(first, xb)
     for bad in (right + 0.01h, left - 0.01h, NaN)
         m = message(() -> Immersa.update_projection!(P, grid, shift(bad); t=1.25))
-        @test occursin("leaves the", m) && occursin("t = 1.25", m)
+        @test occursin("is not inside", m) && occursin("t = 1.25", m)
     end
     @test P.reg.weights == before
     for good in (right, left)           # touching the edge is allowed, and still exact there
@@ -1596,7 +1596,7 @@ function test_cnab_imap_moving(array, ::Val{N}; Re=40.0, dt=0.01) where {N}
         run!(x, u, i, t) = (x .= x_ref .+ Ref(200t * U); u .= Ref(200U); nothing)
         sol = mk(MovingBody(x_ref, ds, run!), grid; u0=zero(U))
         err = try; foreach(_ -> step!(sol), 1:5); nothing; catch ex; ex; end
-        @test err isa ArgumentError && occursin("the body leaves", err.msg)
+        @test err isa ArgumentError && occursin("the body is not inside", err.msg)
         @test occursin("at t = 0.01", err.msg)
     end
     nothing

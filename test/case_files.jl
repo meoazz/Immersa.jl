@@ -380,11 +380,6 @@ function test_imap()
 
     # Unsupported set-ups stop with a clear message.
     plain = imap_case(BASE)
-    moving = """
-      [body.motion]
-      type     = "translate"
-      velocity = [0.1, 0.0]
-    """
     flag = """
     [[body]]
     model  = "deformable"
@@ -395,9 +390,7 @@ function test_imap()
       bending_stiffness     = 0.01
       extensional_stiffness = 100.0
     """
-    for body in (CYLINDER * moving, flag)
-        @test occursin("prescribed motion and coupled FSI are not supported", load_error(plain * body))
-    end
+    @test occursin("coupled FSI is not supported", load_error(plain * flag))
     @test occursin("`levels` must be 1", load_error(replace(plain, "levels = 1" => "levels = 2") * CYLINDER))
     @test occursin("not available on a stretched grid",
         load_error(stretched(imap_case(BASE; solver="viscous = \"cn\"")) * CYLINDER))
@@ -406,6 +399,77 @@ function test_imap()
     fastdiag = "dt      = 0.01" => "dt = 0.01\npreconditioner = \"fastdiag\""
     @test occursin("only available with formulation = \"IMAP\"", load_error(replace(BASE, fastdiag) * CYLINDER))
     @test occursin("3D cases support only", load_error(replace(BASE_3D, "dt      = 0.02" => "dt = 0.02\nformulation = \"IBPM\"")))
+end
+
+# IMAP with moving bodies: the built-in and user motions, groups, and the placement checks.
+function test_imap_moving()
+    translate = """
+      [body.motion]
+      type     = "translate"
+      velocity = [-0.5, 0.0]
+    """
+    two = """
+    [[body]]
+    name    = "front"
+    shape   = "cylinder"
+    radius  = 0.2
+    center  = [-0.5, 0.0]
+    spacing = 1.0
+    [[body]]
+    name    = "rear"
+    shape   = "plate"
+    length  = 0.6
+    center  = [0.3, 0.0]
+    spacing = 1.0
+      [body.motion]
+      type            = "pitch_heave"
+      frequency       = 1.0
+      heave_amplitude = 0.05
+      pitch_amplitude = 20.0
+    """
+    spin = """
+      [body.motion]
+      type = "user"
+      file = "spin.jl"
+    """
+    files = Dict("spin.jl" =>
+        "surface_velocity!(u, x_ref, t) = (for j in eachindex(u); u[j] = SVector(-x_ref[j][2], x_ref[j][1]); end)")
+    cylinder = replace(CYLINDER, "radius = 0.5" => "radius = 0.5\nspacing = 1.0")
+    base = imap_case(BASE)
+    for text in (base, stretched(base)), body in (cylinder * translate, two, cylinder * spin)
+        mktempdir() do dir
+            sol = quiet_run(write_case(dir, text * body; files))
+            @test sol.coupler.Binv.viscous === :euler
+            @test maximum(norm, sol.points.u) > 0.05
+            @test noslip_residual(sol) < 1e-12
+            @test all(isfinite, surface_force_sum(sol))
+            body === cylinder * translate && @test sol.points.x ≈
+                build_case(joinpath(dir, "case.toml")).layout.x_ref .+ Ref(SA[-0.5 * 0.05, 0.0])
+        end
+    end
+    @test occursin("not available with a moving body",
+        load_error(imap_case(BASE; solver="viscous = \"cn\"") * cylinder * translate))
+
+    # Placement, found when the case is built (so also by `--check`), before any step.
+    function build_error(text)
+        mktempdir() do dir
+            try
+                build_case(write_case(dir, text))
+            catch e
+                e isa CaseConfigError || rethrow()
+                return e.msg
+            end
+            return ""
+        end
+    end
+    at(c) = cylinder * "center = $c\n"
+    @test occursin("not inside the uniform core", build_error(stretched(base) * at("[0.3, 0.0]")))
+    @test occursin("not inside the domain", build_error(base * at("[1.3, 0.0]")))
+    @test build_error(base * at("[0.3, 0.0]")) == ""
+    @test build_error(replace(BASE, "levels = 2" => "levels = 1") * at("[1.3, 0.0]")) == ""   # FastIBPM
+    # The path: x = -0.5 t, and the core reaches -1 with 3 cells (0.3) of margin → t = 0.4.
+    long = replace(stretched(base), "t_final = 0.05" => "t_final = 2.0")
+    @test occursin("not inside the uniform core of the grid at t = 0.41", build_error(long * cylinder * translate))
 end
 
 function test_imap_3d()
@@ -426,6 +490,13 @@ function test_imap_3d()
             @test sol.prob.formulation isa Immersa.IMAP
             @test grid isa (text === uniform ? Grid : StretchedGrid)
             @test noslip_residual(sol) < 1e-12
+            moving = quiet_run(write_case(joinpath(dir, "moving"), text * """
+              [body.motion]
+              type     = "translate"
+              velocity = [-0.5, 0.0, 0.0]
+            """))
+            @test noslip_residual(moving) < 1e-12
+            @test surface_force_sum(moving)[1] > surface_force_sum(sol)[1]     # upstream: more drag
             F = surface_force_sum(sol)
             @test F[1] > 0
             @test abs(F[2]) < 1e-2 * F[1] && abs(F[3]) < 1e-2 * F[1]
@@ -471,6 +542,7 @@ function run_all()
     @testset "3D moving sphere" test_3d_moving()
     @testset "trailing-edge tracking" test_tip_tracking()
     @testset "IMAP" test_imap()
+    @testset "IMAP moving" test_imap_moving()
     @testset "IMAP 3D" test_imap_3d()
 end
 

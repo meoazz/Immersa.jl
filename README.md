@@ -7,7 +7,7 @@
 
 The package includes implementations of:
 - The immersed boundary projection method, both in primitive variables ([Taira & Colonius (2007)](https://doi.org/10.1016/j.jcp.2007.03.005)) and in the streamfunction-vorticity formulation ([Colonius & Taira (2008)](https://doi.org/10.1016/j.cma.2007.08.014))
-- IMAP (Interface Manifold Aware Projection), a primitive-variable formulation that enforces no-slip by projection instead of solving for a boundary force (static bodies only for now)
+- IMAP (Interface Manifold Aware Projection), a primitive-variable formulation that enforces no-slip by projection instead of solving for a boundary force (static and prescribed-motion bodies)
 - The strongly coupled FSI formulation of [Goza & Colonius (2017)](https://doi.org/10.1016/j.jcp.2017.02.027)
 
 Prescribed structural deformations are supported in both 2D and 3D flows. Strongly coupled FSI is currently limited to 2D configurations. The solver uses far-field boundary conditions and represents immersed structures as point clouds.

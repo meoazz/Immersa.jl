@@ -117,8 +117,18 @@ function build_case(cfg::CaseConfig)
                   cfg.solver.formulation == "IMAP" ? IMAP() : FastIBPM()
     prob = IBProblem(grid, body, cfg.flow.Re, u0, formulation)
     n_steps = 1 + round(Int, cfg.solver.t_final / cfg.solver.dt)
+    # Before the run, over the whole path: a body that moves out would stop it halfway.
+    try
+        check_body_path(prob, build_delta(cfg.solver), (cfg.solver.dt * (i - 1) for i in 1:n_steps))
+    catch e
+        e isa ArgumentError || rethrow()
+        config_error(e.msg)
+    end
     CaseSetup(cfg, prob, layout, backend, n_steps)
 end
+
+build_delta(solver) = solver.delta == "Yang3S" ? DeltaYang3S() :
+                      solver.delta == "Roma"   ? DeltaRoma()   : DeltaYang3S2()
 
 """
     build_solver(setup::CaseSetup) -> CNAB
@@ -129,8 +139,7 @@ file, if any).
 function build_solver(setup::CaseSetup)
     (; cfg, prob, backend) = setup
     s = cfg.solver
-    delta = s.delta == "Yang3S" ? DeltaYang3S() :
-            s.delta == "Roma"   ? DeltaRoma()   : DeltaYang3S2()
+    delta = build_delta(s)
     deformable = prob.body isa GeometricNonlinearBody
     # Same BiCGStab settings as the original flag.jl example.
     coupler_args = deformable ? (; bicgstabl_args=(;)) : (;)

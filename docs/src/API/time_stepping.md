@@ -54,7 +54,7 @@ Pages   = ["time_stepping/ops_ibpm.jl"]
 ## IMAP operators
 
 **`time_stepping/ops_imap.jl`**: the constraint projector `ManifoldProjection` and
-`P_mul!`, the projected viscous inverse `Ainv_IMAP!`, and the pressure operators
+`P_mul!`, its rebuild for a moved body `update_projection!`, the projected viscous inverse `Ainv_IMAP!`, and the pressure operators
 `G_mul!`, `GT_mul!` and `B_mul!` (`B = GᵀBᴺPG`).
 
 ```@autodocs
@@ -95,7 +95,7 @@ Pages   = ["time_stepping/cnab_ibpm.jl"]
 ## Stepping: IMAP
 
 **`time_stepping/cnab_imap.jl`**: prediction, pressure solve, correction and force
-recovery, on uniform and stretched grids. Static bodies only.
+recovery, on uniform and stretched grids, for static and prescribed-motion bodies.
 
 ```@autodocs
 Modules = [Immersa]

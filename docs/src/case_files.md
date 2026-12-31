@@ -55,12 +55,17 @@ parameter can never be silently ignored.
 |:--------------|:---------------------|:-----------------------------|:---------:|
 | `"FastIBPM"`  | uniform, multi-level | static, moving, deformable   | 2D, 3D    |
 | `"IBPM"`      | uniform, stretched   | static, moving               | 2D        |
-| `"IMAP"`      | uniform, stretched   | static only                  | 2D, 3D    |
+| `"IMAP"`      | uniform, stretched   | static, moving               | 2D, 3D    |
 
 With IMAP, set `spacing` close to 1: markers much denser than the grid make its
-projector singular. The optional key `viscous` selects how the viscous term is advanced:
-`"cn"` (the default on a uniform grid), `"euler"` (the default on a stretched grid) or
-`"ab2"`. The last two are explicit and limit the time step: `dt / (Re h²)` must
+projector singular. The uniform core of a stretched grid (the domain, on a uniform grid) must
+contain the body and the support of its delta functions (`Yang3S2`: 3 cells, `Yang3S` and
+`Roma`: 2), over the whole path if the body moves; this is checked before the run starts, and
+by `--check`.
+
+The optional key `viscous` selects how the viscous term is advanced: `"cn"` (the default for
+static bodies on a uniform grid; not available otherwise), `"euler"` (the default on a
+stretched grid and for moving bodies) or `"ab2"`. The last two are explicit and limit the time step: `dt / (Re h²)` must
 stay below 1/4 for `"euler"` and 1/8 for `"ab2"` in 2D (1/6 and 1/12 in 3D).
 
 ## User-defined motion
@@ -118,8 +123,8 @@ Open `fluid_level1.pvd` and `body.pvd` in ParaView.
 ## 3D cases
 
 A three-entry `freestream` makes the case 3D. Currently supported: rigid bodies
-(`shape = "sphere"` or `points_file`), static with FastIBPM or IMAP, or
-translating/oscillating with FastIBPM (no 3D rotation yet). See `examples/sphere_Re100`,
+(`shape = "sphere"` or `points_file`), static, translating
+or oscillating, with FastIBPM or IMAP (no 3D rotation yet). See `examples/sphere_Re100`,
 `examples/sphere_Re100_IMAP` and `examples/moving_sphere_Re100`.
 
 - Marker spacing defaults to `spacing = 1.0` (in units of `h`); each marker carries

@@ -114,8 +114,9 @@ dispatch on it:
 [`IMAP`](@ref Immersa.IMAP) (Interface Manifold Aware Projection) does not solve for a
 boundary force. The projector `P = I - R(RᵀR)⁻¹Rᵀ` keeps the velocity on the no-slip
 manifold `Rᵀu = 0`, so the iterative solve involves the pressure only, and the force is
-recovered afterwards. `P` is built once from the body geometry, so `IMAP` supports
-**static bodies only** for now: prescribed motion and FSI raise an error.
+recovered afterwards. For a static body `P` is built once; for a body with prescribed motion
+it is rebuilt every step at the new position, and the velocity is projected onto
+`Rᵀu = u_B` instead of zero. FSI is not supported yet and raises an error.
 
 ## Anatomy of a time step
 
@@ -140,7 +141,9 @@ step!(sol)
 ```
 step!(sol)
  └─ _step!(sol, ::IMAP)
-     ├─ prediction_step!   as above, with the momentum terms projected by P
+     ├─ move_body!         new marker positions, projector rebuilt (moving bodies only)
+     ├─ prediction_step!   momentum terms projected by P; diffusion Crank–Nicolson or
+     │                     explicit (always explicit for a moving body)
      ├─ pressure_step!     solve for the pressure enforcing incompressibility (CG)
      ├─ correction_step!   subtract the projected pressure gradient
      ├─ recover_force!     boundary force, from what the projections removed (output only)
