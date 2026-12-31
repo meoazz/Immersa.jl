@@ -89,6 +89,8 @@ arrays = [Array]
             Tests.test_imap_solve_uniform
             Tests.test_imap_solve_stretched
             Tests.test_cnab_imap_stretched
+            Tests.test_cnab_imap_moving
+            Tests.test_imap_vs_ibpm_moving
             Tests.test_imap_setup
             Tests.test_cnab_imap
             Tests.test_imap_vs_ibpm

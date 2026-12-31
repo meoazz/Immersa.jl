@@ -1510,6 +1510,124 @@ function test_cnab_imap_stretched(array, ::Val{N}; Re=40.0, dt=0.01, nsteps=N ==
     nothing
 end
 
+"""
+IMAP with prescribed motion: the time step on both grids.
+"""
+function test_cnab_imap_moving(array, ::Val{N}; Re=40.0, dt=0.01) where {N}
+    backend = _backend(array)
+    T = Float64
+    h = N == 2 ? 0.05 : 0.1
+    box = N == 2 ? 1.0 : 0.9
+    nc = ntuple(d -> round(Int, (d == 1 ? 3.2 : 2.4) / h), N)
+    ugrid = Grid(; h, n=nc, x0=ntuple(_ -> -1.2, N), levels=1)
+    sgrid = StretchedGrid(;
+        dx_min=h, core=repeat([-box box], N), growth=1.3, extent=repeat([-3.0 3.0], N)
+    )
+    x_ref, ds = if N == 2
+        Immersa.cylinder_points(0.4, zeros(2), h)
+    else
+        Immersa.sphere_points(0.4, zeros(3), h)
+    end
+    e(d) = SVector{N,T}(ntuple(==(d), N))
+    U = e(1)
+    mk(body, grid; u0=U, kw...) = CNAB(
+        IBProblem(grid, body, T(Re), UniformFlow(t -> u0), IMAP());
+        dt, backend, delta=Immersa.DeltaYang3S(), kw...,
+    )
+    euler = (; formulation_args=(; viscous=:euler))
+    still!(x, u, i, t) = (x .= x_ref; u .= Ref(zero(U)); nothing)
+    # Oscillation along y plus rotation in the x-y plane, crossing several cells.
+    function swing!(x, u, i, t)
+        c, v = 0.15sin(3t) * e(2), 0.45cos(3t) * e(2)
+        θ, θ̇ = 0.5t, 0.5
+        s, k = sincos(θ)
+        for j in eachindex(x)
+            a, b = x_ref[j][1], x_ref[j][2]
+            r = Base.setindex(Base.setindex(x_ref[j], k * a - s * b, 1), s * a + k * b, 2)
+            x[j] = r + c
+            u[j] = θ̇ * (r[1] * e(2) - r[2] * e(1)) + v
+        end
+    end
+    diff(a, b) = maximum(maximum(abs, no_offset_view(x) - no_offset_view(y)) for (x, y) in zip(a, b))
+    function divnorm(sol, grid)
+        d = grid_zeros(backend, grid, Loc_p())
+        grid isa StretchedGrid ? Immersa.divergence!(d, sol.state.u_full, grid) :
+        Immersa.divergence!(d, sol.state.u_full; h)
+        maximum(abs, no_offset_view(d))
+    end
+
+    for grid in (ugrid, sgrid)
+        nsteps = N == 2 ? 15 : 4
+
+        # 1. A moving body that stays still is a static body.
+        a = mk(StaticBody(x_ref, ds), grid; euler..., coupling_tol=1e-9)
+        b = mk(MovingBody(x_ref, ds, still!), grid; coupling_tol=1e-9)
+        @test b.coupler.Binv.viscous === :euler         # the default for a moving body
+        for _ in 1:nsteps
+            step!(a), step!(b)
+        end
+        @test diff(a.state.q, b.state.q) < 1e-8
+        @test norm(surface_force_sum(a) - surface_force_sum(b)) < 1e-7
+
+        # 2. A body that starts at t0, away from its reference shape.
+        t0 = 0.4
+        for viscous in (:euler, :ab2)
+            sol = mk(MovingBody(x_ref, ds, swing!), grid; t0, formulation_args=(; viscous))
+            x, u = copy(x_ref), copy(x_ref)
+            swing!(x, u, 1, t0)
+            @test sol.points.x == x && sol.points.u == u
+            @test noslip_residual(sol) < 1e-12          # initial condition
+            worst = 0.0
+            for _ in 1:nsteps
+                step!(sol)
+                worst = max(worst, noslip_residual(sol))
+            end
+            swing!(x, u, nsteps, sol.t)
+            @test sol.t ≈ t0 + (nsteps - 1) * dt
+            @test sol.points.x == x && sol.points.u == u
+            @test worst < 1e-12                         # no drift from step to step
+            @test divnorm(sol, grid) < 1e-3
+            @test all(isfinite, surface_force_sum(sol))
+        end
+
+        # 3. Crank-Nicolson is refused, and a body that leaves the grid stops the run.
+        @test_throws ArgumentError mk(
+            MovingBody(x_ref, ds, still!), grid; formulation_args=(; viscous=:cn))
+        run!(x, u, i, t) = (x .= x_ref .+ Ref(200t * U); u .= Ref(200U); nothing)
+        sol = mk(MovingBody(x_ref, ds, run!), grid; u0=zero(U))
+        err = try; foreach(_ -> step!(sol), 1:5); nothing; catch ex; ex; end
+        @test err isa ArgumentError && occursin("the body leaves", err.msg)
+        @test occursin("at t = 0.01", err.msg)
+    end
+    nothing
+end
+
+# The force on an accelerating body, against `IBPM` on the same grid.
+function test_imap_vs_ibpm_moving(array, ::Val{2}; dt=0.01, nsteps=40)
+    grid = Grid(; h=0.1, n=(36, 28), x0=(-2.0, -1.4), levels=1)
+    x_ref, ds = Immersa.cylinder_points(0.4, zeros(2), 0.1)
+    # Oscillation x = -0.2 (1 - cos 4t), from rest in a fluid at rest.
+    function motion!(x, u, i, t)
+        x .= x_ref .+ Ref(SVector(-0.2 * (1 - cos(4t)), 0.0))
+        u .= Ref(SVector(-0.8sin(4t), 0.0))
+        nothing
+    end
+    u0 = UniformFlow(t -> SVector(0.0, 0.0))
+    F = map((IMAP(), IBPM())) do form
+        sol = CNAB(
+            IBProblem(grid, MovingBody(x_ref, ds, motion!), 40.0, u0, form);
+            dt, backend=_backend(array), delta=Immersa.DeltaYang3S(),
+        )
+        [(step!(sol); surface_force_sum(sol)) for _ in 1:nsteps]
+    end
+    scale = maximum(norm, F[2])
+    @test scale > 1                                     # inertia-dominated: a real signal
+    @test maximum(norm, F[1] - F[2]) < 0.02 * scale
+    @test maximum(f -> abs(f[2]), F[1]) < 1e-3 * scale
+    nothing
+end
+test_imap_vs_ibpm_moving(array, ::Val{3}) = nothing     # 2D only, as above
+
 # `fd` inverts the body-free operator exactly (`x` = operator applied to `φ`, which is zero in
 # the pinned cell), and is symmetric and positive.
 function _check_fastdiag(fd, x, φ)

@@ -15,6 +15,7 @@ so the include order of the two files does not matter.
 Manifold-projection time-stepping pipeline: one CNAB step of the fractional-step
 method with no-slip enforced by projection instead of by a boundary force.
 
+  0. body        markers and projector at step `n+1`, only if it moves — [`move_body!`](@ref)
   1. prediction  `A q* = r1`, i.e. `q* = Bᴺ r1`   — [`prediction_step!`](@ref)
   2. pressure    `GᵀBᴺG φ = Gᵀ q* - r2`           — [`pressure_step!`](@ref)
   3. correction  `q^{n+1} = q* - Bᴺ G φ`          — [`correction_step!`](@ref)
@@ -42,8 +43,18 @@ uniform-`Grid` pipeline (Crank-Nicolson viscous term by default). On a `Stretche
 the viscous term is explicit and the operators are mass-weighted; see
 [`IMAPCoupling`](@ref).
 
-IMAP supports static bodies only: the `CNAB` constructor refuses prescribed motion
-and deformable bodies.
+# Moving bodies
+
+With prescribed motion the constraint is `Rᵀu^{n+1} = u_B^{n+1}` with `R` at the new
+position. The markers are moved and `P` is rebuilt before the prediction, and then used
+unchanged for the whole step. The prediction projects `uⁿ` together with everything else,
+onto the new constraint with the body velocity as target ([`_project_momentum!`](@ref)):
+`uⁿ` satisfies the constraint of the old position, not of the new one. The pressure solve and
+the correction do not change: they only subtract projected gradients, which have no velocity
+at the markers. Moving bodies always use explicit time stepping.
+
+What differs between static and moving bodies is selected by dispatch on the body type.
+Deformable bodies are refused by the `CNAB` constructor.
 """
 
 # Effective truncation order of `Bᴺ`. The explicit-viscous variants have
@@ -59,6 +70,7 @@ _imap_n_taylor(sol::CNAB) =
 _step!(sol::CNAB, f::IMAP) = _step!(sol, f, sol.prob.grid)
 
 function _step!(sol::CNAB, f::IMAP, grid::StretchedGrid)
+    move_body!(sol, sol.prob.body, sol.i, sol.t)
     prediction_step!(sol, f, grid)
     pressure_step!(sol, f, grid)
     correction_step!(sol, f, grid)
@@ -67,6 +79,7 @@ function _step!(sol::CNAB, f::IMAP, grid::StretchedGrid)
 end
 
 function _step!(sol::CNAB, f::IMAP, ::Grid)
+    move_body!(sol, sol.prob.body, sol.i, sol.t)
     prediction_step!(sol, f)
     pressure_step!(sol, f)
     correction_step!(sol, f)
@@ -77,6 +90,66 @@ function _step!(sol::CNAB, f::IMAP, ::Grid)
     # right-hand side as bc1/bc2), while the next step's `rot!`/`nonlinear!`
     # stencils reach ∂D and need the real values there.
     recover_velocity!(sol, f)
+end
+
+"""
+    move_body!(sol::CNAB, body, i, t)
+
+`IMAP` only: set the markers to their position and velocity at step `i`, time `t`, and rebuild
+the projector there ([`update_projection!`](@ref)). Does nothing for static bodies.
+"""
+move_body!(::CNAB, ::AnyStaticBody, i, t) = nothing
+function move_body!(sol::CNAB, body::AbstractPrescribedBody, i, t)
+    update_body_points!(sol.points, body, i, t)
+    update_projection!(sol.coupler.Binv.proj, sol.prob.grid, sol.points.x; t)
+    nothing
+end
+
+# Project the velocity `q` onto the no-slip condition: `Rᵀq = 0`, or `Rᵀq = u_B` if the body moves.
+_impose_noslip!(q, sol::CNAB, ::AnyStaticBody) = P_mul!(q, sol.coupler.Binv.proj)
+_impose_noslip!(q, sol::CNAB, ::AbstractPrescribedBody) =
+    P_mul!(q, sol.coupler.Binv.proj, sol.points.u)
+
+"""
+    _project_momentum!(r1, sol::CNAB, body)
+
+Last part of the prediction right-hand side. On entry `r1` holds every term except the time
+derivative. On return
+
+- static body: `r1 ← (1/Δt) qⁿ + P r1`. `qⁿ` already satisfies no-slip, so it stays outside;
+- moving body: `r1 ← 𝒫((1/Δt) qⁿ + r1 ; u_B^{n+1}/Δt)`, with `𝒫(v; w)` the projection onto
+  `Rᵀv = w` ([`P_mul!`](@ref)), so that `q* = Δt r1` has the velocity of the body.
+
+The multiplier of the projection is stored in `sol.f_tilde`: it is the boundary force without
+the pressure part (see [`recover_force!`](@ref)).
+"""
+function _project_momentum!(r1, sol::CNAB, ::AnyStaticBody)
+    proj = sol.coupler.Binv.proj
+    P_mul!(r1, proj)
+    sol.f_tilde .= proj.λ
+    _add_time_derivative!(r1, sol)
+end
+
+function _project_momentum!(r1, sol::CNAB, ::AbstractPrescribedBody)
+    proj = sol.coupler.Binv.proj
+    _add_time_derivative!(r1, sol)
+    with_arrays_like(sol.body_pool, sol.points.u) do w
+        w .= sol.points.u ./ sol.dt
+        P_mul!(r1, proj, w)
+    end
+    sol.f_tilde .= proj.λ
+    r1
+end
+
+# r1 ← r1 + (1/Δt) qⁿ
+function _add_time_derivative!(r1, sol::CNAB)
+    q, dt = sol.state.q, sol.dt
+    for i in eachindex(r1)
+        r1i, qi = r1[i], q[i]
+        backend = get_backend(r1i)
+        @loop backend (I in CartesianIndices(_interior_range(r1i))) r1i[I] += qi[I] / dt
+    end
+    r1
 end
 
 """
@@ -92,7 +165,7 @@ Structurally this is the `IBPM` [`prediction_step!`](@ref) with one projection
 inserted. Note **`(1/Δt) qⁿ` is outside the projection** (the document's Eq. 4),
 which is what lets the whole right-hand side be built exactly as `IBPM` builds it,
 projected once, and then have the mass term added — one `P` per step rather than
-one per term.
+one per term. (With a moving body `qⁿ` is inside it: see [`_project_momentum!`](@ref).)
 
 The Adams-Bashforth history is stored *unprojected*: `P` is linear, so projecting
 the combination `3/2 Nⁿ - 1/2 Nⁿ⁻¹` is identical to projecting each term, and the
@@ -181,17 +254,10 @@ function prediction_step!(sol::CNAB{N,T}, ::IMAP) where {N,T}
     r1_interior = map(a -> @view(a[CartesianIndices(Base.IdentityUnitRange.(_interior_range(a)))]), r1)
     add_laplacian_bc!(r1_interior, Loc_u, ν / h^2, background_velocity(sol.prob.u0, sol.t), grid)
 
-    # --- the projection, applied once to the whole bundle --------------------
-    P_mul!(r1, cpl.proj)
-    # Stash the multiplier before the projections inside `Ainv_IMAP!` overwrite
-    # it: this is the qⁿ half of the boundary force (see `recover_force!`).
-    sol.f_tilde .= cpl.proj.λ
-
-    # --- the mass term, which Eq. 4 leaves unprojected ------------------------
-    for i in eachindex(r1)
-        r1i, qi = r1[i], q[i]
-        @loop backend (I in interior(i)) r1i[I] += qi[I] / dt
-    end
+    # --- the projection, applied once to the whole bundle, and the mass term --
+    # This also stashes the multiplier, before the projections inside `Ainv_IMAP!`
+    # overwrite it: the qⁿ half of the boundary force (see `recover_force!`).
+    _project_momentum!(r1, sol, sol.prob.body)
 
     # Intermediate velocity q* = A⁻¹ r1 ≈ Bᴺ r1, with the projected series.
     Ainv_IMAP!(
@@ -223,12 +289,9 @@ function pressure_step!(sol::CNAB{N,T}, ::IMAP) where {N,T}
     st = sol.state
     grid = sol.prob.grid
     h = grid.h
-    body = sol.prob.body
     cpl = sol.coupler.Binv
 
-    # Refresh body geometry (moving bodies) and the prescribed ∂D velocity.
-    update_body_points!(sol.points, body, sol.i, sol.t)
-    update_reg!(sol, body, eachindex(sol.points.x))
+    # Refresh the prescribed ∂D velocity (the body was moved at the start of the step).
     # Inflow + lateral boundaries: Dirichlet free stream. Outflow: convective
     # (overwrites the outlet face of `ub` set just above).
     set_velocity_boundary!(st.ub, grid, background_velocity(sol.prob.u0, sol.t))
@@ -389,7 +452,8 @@ Momentum prediction on a stretched grid:
     r1 = (1/Δt) qⁿ + P[ M⁻¹(ν L_sym qⁿ + bc1) + N^AB2 ],    q* = Δt r1
 
 The projection is applied once to the whole bundle, as in the uniform method, and
-again the mass term stays outside it. The multiplier `P` discards is stashed in
+again the mass term stays outside it unless the body moves (see
+[`_project_momentum!`](@ref)). The multiplier `P` discards is stashed in
 `sol.f_tilde` for [`recover_force!`](@ref).
 """
 function prediction_step!(sol::CNAB{N,T}, ::IMAP, grid::StretchedGrid) where {N,T}
@@ -460,13 +524,8 @@ function prediction_step!(sol::CNAB{N,T}, ::IMAP, grid::StretchedGrid) where {N,
         @loop backend (I in interior(i)) r1i[I] += cnew * Ni[I]
     end
 
-    P_mul!(r1, cpl.proj)
-    sol.f_tilde .= cpl.proj.λ        # the qⁿ half of the boundary force
-
-    for i in eachindex(r1)           # + (1/Δt) qⁿ, outside the projection
-        r1i, qi = r1[i], q[i]
-        @loop backend (I in interior(i)) r1i[I] += qi[I] / dt
-    end
+    # Projection and (1/Δt) qⁿ; also stores the qⁿ half of the boundary force.
+    _project_momentum!(r1, sol, sol.prob.body)
 
     # q* = Bᴺ r1 with Bᴺ = Δt I in physical form — no series, no truncation.
     for i in eachindex(st.q_star)
@@ -486,11 +545,8 @@ the uniform [`pressure_step!`](@ref).
 """
 function pressure_step!(sol::CNAB{N,T}, ::IMAP, grid::StretchedGrid) where {N,T}
     st = sol.state
-    body = sol.prob.body
     cpl = sol.coupler.Binv
 
-    update_body_points!(sol.points, body, sol.i, sol.t)
-    update_reg!(sol, body, eachindex(sol.points.x))
     set_velocity_boundary!(st.ub, grid, background_velocity(sol.prob.u0, sol.t))
     _update_outflow_stretched!(sol, grid)
 

@@ -66,7 +66,7 @@ function test_mixed_group()
     @test maximum(norm, F1 .- F2) < 1e-10
 end
 
-# IMAP: a static group equals the merged static body; anything that moves is refused.
+# IMAP: a group equals the merged body, static or with a moving part; deformable is refused.
 function test_imap_bodies()
     grid = Grid(; h=H, n=SA[40, 40], x0=SA[-2.0, -2.0], levels=1)
     u0 = UniformFlow(t -> SA[1.0, 0.0])
@@ -86,18 +86,23 @@ function test_imap_bodies()
         xref=XA, ds0=DS, m=fill(0.1, n), kb=fill(0.01, n), ke=fill(100.0, n),
         bcs=Immersa.StructureBC{Float64}[],
     )
-    for body in (moving, GroupedPrescribedBody((a, moving)), beam)
-        err = try; solver(body); nothing; catch e; e; end
-        @test err isa ArgumentError
-        @test occursin("prescribed motion and coupled FSI are not supported for IMAP yet", err.msg)
-    end
+    err = try; solver(beam); nothing; catch e; e; end
+    @test err isa ArgumentError
+    @test occursin("coupled FSI is not supported for IMAP yet", err.msg)
+
+    merged = MovingBody([XA; XB], [DS; DS], (x, u, i, t) -> begin
+        x[1:n] .= XA
+        u[1:n] .= Ref(zero(SVector{2,Float64}))
+        heave!(view(x, n+1:2n), view(u, n+1:2n), XB, t)
+    end)
+    @test norm(force(merged) - force(GroupedPrescribedBody((a, moving)))) < 1e-10
 end
 
 function run_all()
     @testset "ranges" test_ranges()
     @testset "static group = single static body" test_static_group()
     @testset "static + moving group = single moving body" test_mixed_group()
-    @testset "IMAP: static only" test_imap_bodies()
+    @testset "IMAP: groups" test_imap_bodies()
 end
 
 end # module

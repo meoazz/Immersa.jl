@@ -246,6 +246,13 @@ A [`GroupedPrescribedBody`](@ref) whose sub-bodies are all static.
 const StaticGroupedBody = GroupedPrescribedBody{<:Tuple{Vararg{AbstractStaticBody}}}
 
 """
+    AnyStaticBody
+
+A body that never moves: a single static body, or a group of only static bodies.
+"""
+const AnyStaticBody = Union{AbstractStaticBody,StaticGroupedBody}
+
+"""
     point_count(body::GroupedPrescribedBody) -> Int
 
 Return the total number of immersed-boundary points across all sub-bodies.

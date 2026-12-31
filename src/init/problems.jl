@@ -317,15 +317,14 @@ end
 
 Throw an `ArgumentError` if `formulation` cannot handle `body`.
 
-`IMAP` supports static bodies only (single or grouped). Its projector is built once
-from the initial geometry and enforces `Rᵀu = 0`, so a moving body would otherwise
-run and silently give wrong results, and a deformable body has no FSI coupling.
+`IMAP` supports static and prescribed-motion bodies (single or grouped). It has no FSI
+coupling, so deformable bodies are refused.
 """
 _check_body_support(::AbstractBody, ::AbstractFormulation) = nothing
-_check_body_support(::Union{AbstractStaticBody,StaticGroupedBody}, ::IMAP) = nothing
+_check_body_support(::AbstractPrescribedBody, ::IMAP) = nothing
 _check_body_support(::AbstractBody, ::IMAP) = throw(ArgumentError(
-    "prescribed motion and coupled FSI are not supported for IMAP yet: " *
-    "use static bodies only, or another formulation (FastIBPM, IBPM)"))
+    "coupled FSI is not supported for IMAP yet: use static or prescribed-motion bodies " *
+    "only, or another formulation (FastIBPM)"))
 
 function CNAB(
     prob::IBProblem{N,T};
@@ -469,9 +468,9 @@ precomputed inverse in [`initial_sol`](@ref) rather than in the state.
 
 The third field, `viscous`, selects how the viscous term is discretized:
 
-- `:cn` (default on a uniform grid, not available on a stretched one) — Crank-Nicolson, the `A = (1/Δt)I - ½PL` of the notes, inverted
+- `:cn` (default for a static body on a uniform grid, not available otherwise) — Crank-Nicolson, the `A = (1/Δt)I - ½PL` of the notes, inverted
   by the truncated series `Bᴺ` and therefore carrying its truncation error.
-- `:euler` (default on a stretched grid) / `:ab2` — the whole viscous term explicit, at first order (forward
+- `:euler` (default on a stretched grid and for a moving body) / `:ab2` — the whole viscous term explicit, at first order (forward
   Euler) or second (folded into the Adams-Bashforth history beside the convective
   term). Then `A = (1/Δt)I` *exactly*, so `Bᴺ = Δt I`: no series, no truncation,
   and a pressure operator that is trivially symmetric. On a stretched grid this is
@@ -504,9 +503,10 @@ with the pressure-solve settings (see [`IMAPCoupling`](@ref)).
 The projector's Gram matrix `RᵀR` is `N·n_b` square and sparse, so for a **static body**
 it is assembled and Cholesky-factored once here and reused every step — IMAP's
 analogue of the `FastIBPM` precompute, and the reason the formulation carries no
-body-sized Krylov solve at all.
+body-sized Krylov solve at all. For a moving body it is built here at the initial position
+and rebuilt every step ([`move_body!`](@ref)).
 
-`viscous` selects the viscous discretization (`:auto` follows the grid type; see
+`viscous` selects the viscous discretization (`:auto` follows the grid and the body; see
 [`IMAPCoupling`](@ref)), and `coupling_tol` the absolute tolerance of the pressure solve.
 From a `CNAB` call, pass `viscous` through `formulation_args`.
 """
@@ -514,28 +514,35 @@ function coupling_Binv(
     sol0::CNAB{N,T}, body::AbstractBody, ::IMAP;
     precond=:auto, coupling_tol=nothing, viscous=:auto,
 ) where {N,T}
-    stretched = sol0.prob.grid isa StretchedGrid
-    # `:auto` follows the grid. A stretched grid needs an explicit viscous term:
+    grid = sol0.prob.grid
+    # `:auto` follows the grid and the body. A moving body always uses explicit time
+    # stepping. A stretched grid needs an explicit viscous term:
     # its `A = (1/Δt)M - ½L_sym` has no cheap composable inverse, and treating the
     # term explicitly makes `Bᴺ = Δt M⁻¹` exact. `:euler` is the default there —
     # the immersed-boundary operators already limit the scheme to first order in
     # space, and Δt is viscous-limited, so second-order-in-time viscous would buy
     # accuracy the spatial discretization discards.
-    viscous === :auto && (viscous = stretched ? :euler : :cn)
+    viscous === :auto && (viscous = _allows_cn(body, grid) ? :cn : :euler)
     viscous in (:cn, :euler, :ab2) || throw(ArgumentError(
         "IMAP `viscous` must be :cn, :euler, :ab2 or :auto (got :$viscous)"))
-    (stretched && viscous === :cn) && throw(ArgumentError(
-        "IMAP on a StretchedGrid requires an explicit viscous term (:euler or " *
-        ":ab2). The implicit `:cn` variant would need an inverse of " *
-        "(1/Δt)M - ½L_sym, which is not implemented."))
-    proj = ManifoldProjection(
-        get_backend(sol0.f_tilde), sol0.prob.grid, sol0.reg, point_count(body)
-    )
+    (viscous === :cn && !_allows_cn(body, grid)) && throw(ArgumentError(
+        "IMAP on a StretchedGrid, or with a moving body, requires an explicit viscous " *
+        "term (:euler or :ab2): Crank-Nicolson (:cn) is only for static bodies on a " *
+        "uniform grid."))
+
+    # A moving body may start away from its reference shape (no-ops for a static one).
+    update_body_points!(sol0.points, body, 1, sol0.t0)
+    update_reg!(sol0, body, eachindex(sol0.points.x))
+    proj = ManifoldProjection(get_backend(sol0.f_tilde), grid, sol0.reg, point_count(body))
     p = _build_precond_imap(precond, sol0)
     solve = isnothing(coupling_tol) ? CNAB_Binv_Iterative{T}(; precond=p) :
             CNAB_Binv_Iterative{T}(; precond=p, abstol=T(coupling_tol))
     IMAPCoupling(proj, solve, viscous)
 end
+
+# Crank-Nicolson needs a projector that is constant in time and a uniform grid.
+_allows_cn(::AnyStaticBody, ::Grid) = true
+_allows_cn(::AbstractBody, ::AbstractGrid) = false
 
 """
     cg_iterations(sol::CNAB)

@@ -399,6 +399,9 @@ is re-solved every step, so it repairs any violation instead of propagating it.
 
 Projecting makes `u⁰` no longer divergence-free; the first pressure solve removes
 that, exactly as it would remove the divergence of any other predictor.
+
+A moving body is first placed at its position at `t0`, the time of the first step, and the
+velocity is projected onto `Rᵀu⁰ = u_B(t0)` instead of zero.
 """
 function initialize_fields!(sol::CNAB, ::IMAP)
     zero_velocity!(sol)
@@ -406,7 +409,8 @@ function initialize_fields!(sol::CNAB, ::IMAP)
 
     # `sol.coupler.Binv` carries the projector; `initial_sol` builds it before
     # calling this, so it is available here.
-    P_mul!(sol.state.q, sol.coupler.Binv.proj)
+    move_body!(sol, sol.prob.body, 1, sol.t0)
+    _impose_noslip!(sol.state.q, sol, sol.prob.body)
     recover_velocity!(sol, IMAP())      # re-sync `u_full` with the projected `q`
 
     sol
