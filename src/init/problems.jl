@@ -59,7 +59,7 @@ at compile time without runtime branches.
 Current subtypes:
 - `FastIBPM` — streamfunction-vorticity (nullspace) formulation. Colonius & Taira (2008)
 - `IBPM` — primitive variables formulation. Taira & Colonius (2007)
-- `IMAP` — primitive variables using the Interface Manifold Aware Projection Method. (static bodies only)
+- `IMAP` — primitive variables using the Interface Manifold Aware Projection Method (static bodies and prescribed motion)
 """
 abstract type AbstractFormulation end
 
@@ -397,8 +397,9 @@ type and the formulation.
     there is nothing to precompute.
   - **`IBPM` + *any* body (static included)** → `CNAB_Binv_Iterative` (CG).
 
-  - **`IMAP` + static body** (the only kind it supports) → [`IMAPCoupling`](@ref): the
-    precomputed manifold projector `P` plus the settings for the pressure solve.
+  - **`IMAP` + static or moving body** → [`IMAPCoupling`](@ref): the manifold projector `P`
+    plus the settings for the pressure solve. `P` is built once for a static body and rebuilt
+    at every step for a moving one.
 
 The `IBPM` case is the important constraint: the primitive `B = QᵀBᴺQ` acts on
 `λ = (φ, f_tilde)`, so it is `(#cells + N·n_b)` square — not `N·n_b`. Assembling
@@ -408,7 +409,7 @@ is exactly what Taira & Colonius do, and it is why a static `IBPM` problem canno
 reuse the `FastIBPM` precompute shortcut.
 
 `IMAP` splits the difference: its body-sized operator is the Gram matrix `RᵀR`,
-which is `N·n_b` square and sparse, and therefore *is* precomputable,
+which is `N·n_b` square and sparse, and therefore cheap to factorize,
 while the remaining pressure system is grid-sized and stays iterative.
 
 `coupling_tol`, when given, sets the absolute tolerance of the iterative solve;
@@ -458,7 +459,7 @@ Body coupling for the `IMAP` formulation, stored in `PrescribedBodyCoupler.Binv`
 Unlike the other formulations, IMAP's coupling is not "an operator that produces
 a boundary force" — there is no force unknown. It is instead the pair
 
-- `proj`  : the precomputed manifold projector `P = I - R(RᵀR)⁻¹Rᵀ`
+- `proj`  : the manifold projector `P = I - R(RᵀR)⁻¹Rᵀ`
   (a `ManifoldProjection`), which enforces no-slip wherever it is applied, and
 - `solve` : the settings for the grid-sized pressure solve (a
   [`CNAB_Binv_Iterative`](@ref)), which enforces incompressibility.
