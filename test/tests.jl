@@ -976,6 +976,115 @@ function test_P(array, grid::AbstractGrid{N}, xb) where {N}
     (; v, Pv, proj)
 end
 
+# The projector of a moving body: target velocity at the markers, and rebuild after a move.
+function test_P_moving(array, grid::AbstractGrid{N}, xb; delta=Immersa.DeltaYang3S()) where {N}
+    backend = _backend(array)
+    T = Float64
+    nb = length(xb)
+    function projector(xs)
+        reg = Immersa.Reg(backend, T, delta, nb, Val(N))
+        Immersa.update_weights!(reg, grid, xs, eachindex(xs))
+        Immersa.ManifoldProjection(backend, grid, reg, nb)
+    end
+    function field(c)
+        out = Immersa.Ainv_zeros(backend, grid)
+        for (i, A) in enumerate(out), I in CartesianIndices(Immersa._interior_range(A))
+            A[I] = sin(c * sum(Tuple(I))) + c * i
+        end
+        out
+    end
+    function interp(v, P)
+        u = similar(P.λ)
+        Immersa.interpolate_body!(u, P.reg, v)
+        u
+    end
+    maxdiff(a, b) = maximum(norm, a - b)
+    fielddiff(a, b) = maximum(maximum(abs, no_offset_view(x) - no_offset_view(y)) for (x, y) in zip(a, b))
+    w = map(k -> SVector(ntuple(i -> cos(0.9 * (k + 2i)), N)), 1:nb)
+
+    # 1. Target velocity: Rᵀv = w, and v = P v₀ + M⁻¹R (RᵀM⁻¹R)⁻¹ w.
+    P = projector(xb)
+    v = Immersa.P_mul!(field(0.7), P, w)
+    @test maxdiff(interp(v, P), w) < 1e-10
+    λ = copy(P.λ)
+    Pv = Immersa.P_mul!(field(0.7), P)
+    λ₀ = copy(P.λ)
+    uR = Immersa.P_mul!(Immersa.Ainv_zeros(backend, grid), P, w)
+    @test maxdiff(λ, λ₀ + P.λ) < 1e-10 * maximum(norm, λ)
+    @test fielddiff(v, map(+, Pv, uR)) < 1e-10
+    @test fielddiff(Immersa.P_mul!(map(copy, uR), P), 0 .* uR) < 1e-10      # P u_R = 0
+    # A zero target is the plain projection, bit for bit.
+    @test fielddiff(Immersa.P_mul!(field(0.7), P, zero(w)), Pv) == 0
+
+    # 2. Rebuild after moving by a fraction of a cell, several cells, and back: the same as
+    #    a projector built from scratch there.
+    h = gridstep(grid)
+    for s in (0.0, 0.37, 3.21, -2.5, 0.0)
+        xs = xb .+ Ref(s * h * SVector(ntuple(i -> 1.0 / i, N)))
+        @test Immersa.update_projection!(P, grid, xs) === P
+        Q = projector(xs)
+        @test P.reg.weights == Q.reg.weights && P.reg.I == Q.reg.I
+        @test P.gram == Q.gram
+        @test all(P.spread[i].cells == Q.spread[i].cells for i in 1:N)
+        @test all(P.spread[i].weights == Q.spread[i].weights for i in 1:N)
+        a, b = Immersa.P_mul!(field(0.7), P, w), Immersa.P_mul!(field(0.7), Q, w)
+        @test fielddiff(a, b) < 1e-10
+        @test maxdiff(interp(a, P), w) < 1e-10
+    end
+
+    # 3. Errors, with the time. A body that would leave the box changes nothing.
+    message(f) = try; f(); ""; catch e; e isa ArgumentError || rethrow(); e.msg; end
+    before = copy(P.reg.weights)
+    lo, hi = Immersa._uniform_box(grid)
+    r = Immersa.support(delta) * h
+    shift(x) = xb .+ Ref(SVector(ntuple(i -> i == 1 ? x : 0.0, N)))
+    right = hi[1] - r - maximum(first, xb)
+    left = lo[1] + r - minimum(first, xb)
+    for bad in (right + 0.01h, left - 0.01h, NaN)
+        m = message(() -> Immersa.update_projection!(P, grid, shift(bad); t=1.25))
+        @test occursin("leaves the", m) && occursin("t = 1.25", m)
+    end
+    @test P.reg.weights == before
+    for good in (right, left)           # touching the edge is allowed, and still exact there
+        Immersa.update_projection!(P, grid, shift(good))
+        @test maxdiff(interp(Immersa.P_mul!(field(0.7), P, w), P), w) < 1e-10
+        # inside the box every marker keeps its whole delta function: unit sum, unit mass
+        one_ = Immersa.Ainv_zeros(backend, grid)
+        foreach(A -> fill!(@view(A[CartesianIndices(Immersa._interior_range(A))]), 1), one_)
+        @test all(u -> all(isapprox.(u, 1; atol=1e-6)), interp(one_, P))
+        grid isa StretchedGrid && @test all(1:N) do i
+            c = CartesianIndices(P.layout[i])
+            s = P.spread[i]
+            touched(k) = maximum(@view s.weights[:, k]) > 1e-12     # not just roundoff
+            all(k -> !touched(k) || Immersa.mass(grid, i, c[s.cells[k]]) ≈ 1, eachindex(s.cells))
+        end
+    end
+    m = message(() -> Immersa.update_projection!(P, grid, fill(xb[1], nb); t=2.5))
+    @test occursin("not positive definite at t = 2.5", m)
+    @test_throws DimensionMismatch Immersa.update_projection!(P, grid, xb[2:end])
+    nothing
+end
+
+function test_P_moving(array, ::Val{2})
+    xb = [SVector(0.4cos(t), 0.4sin(t)) for t in range(0, 2π, 41)[1:40]]
+    ugrid = Grid(; h=0.05, n=(40, 40), x0=(-1.0, -1.0), levels=1)
+    sgrid = StretchedGrid(;
+        dx_min=0.05, core=[-0.8 0.8; -0.8 0.8], growth=1.2, extent=[-3.0 3.0; -3.0 3.0]
+    )
+    for grid in (ugrid, sgrid), delta in (Immersa.DeltaYang3S(), Immersa.DeltaRoma())
+        test_P_moving(array, grid, xb; delta)
+    end
+end
+
+function test_P_moving(array, ::Val{3})
+    xb, _ = Immersa.sphere_points(0.4, SVector(0.0, 0.0, 0.0), 0.1)
+    grid = StretchedGrid(;
+        dx_min=0.1, core=[-1.0 1.0; -1.0 1.0; -1.0 1.0], growth=1.2,
+        extent=[-2.0 2.0; -2.0 2.0; -2.0 2.0]
+    )
+    test_P_moving(array, grid, xb; delta=Immersa.DeltaRoma())
+end
+
 function test_P(array, ::Val{2})
     backend = _backend(array)
     T = Float64

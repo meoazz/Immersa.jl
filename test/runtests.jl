@@ -83,6 +83,7 @@ arrays = [Array]
             Tests.test_Q
             Tests.test_B
             Tests.test_P
+            Tests.test_P_moving
             Tests.test_B_imap
             Tests.test_B_imap_stretched
             Tests.test_imap_solve_uniform
