@@ -4,7 +4,8 @@ Case output.
   <output>/history.csv   forces and force coefficients per body (+ total), every
                          `history_every` steps — readable by any tool. Plates with
                          `track_tip = true` also get their free-end position,
-                         `<name>_tip_x`, `<name>_tip_y`.
+                         `<name>_tip_x`, `<name>_tip_y`. IBPM and IMAP runs end with
+                         `cg_iterations`, the iterations of the pressure solve.
   <output>/solution.h5   read by the ParaView export scripts in `examples/post_proc`:
                            body/points, body/lengths            reference markers
                            body/names, ranges, closed           one entry per body
@@ -102,7 +103,7 @@ function open_output(setup::CaseSetup, sol::CNAB{N,T}) where {N,T}
         open(hist_path, "a")
     else
         io = open(hist_path, "w")
-        println(io, history_header(layout, N, tips))
+        println(io, history_header(layout, N, tips; cg=!isnothing(cg_iterations(sol))))
         io
     end
 
@@ -123,7 +124,7 @@ function _closed_outline(b, N)
     true  # cylinder, naca4
 end
 
-function history_header(layout::BodyLayout, N, tips=Pair{String,Int}[])
+function history_header(layout::BodyLayout, N, tips=Pair{String,Int}[]; cg=false)
     comps = ("x", "y", "z")[1:N]
     cols = ["step", "t"]
     groups = length(layout.names) > 1 ? [layout.names; "total"] : layout.names
@@ -134,6 +135,7 @@ function history_header(layout::BodyLayout, N, tips=Pair{String,Int}[])
     for (name, _) in tips
         append!(cols, ["$(name)_tip_$c" for c in comps])
     end
+    cg && push!(cols, "cg_iterations")
     join(cols, ",")
 end
 
@@ -251,6 +253,8 @@ function write_history!(out::CaseOutput{N}, sol, k) where {N}
     for x in tips, c in x
         print(out.history, ",", c)
     end
+    its = cg_iterations(sol)
+    isnothing(its) || print(out.history, ",", its)
     println(out.history)
     flush(out.history)  # so the file can be followed while the run is going
 

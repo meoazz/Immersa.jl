@@ -233,7 +233,7 @@ function P_mul!(v, P::ManifoldProjection)
 end
 
 """
-    Ainv_IMAP!(y, x, term, tmp, proj; a, dt, n_taylor, h, symmetric=true)
+    Ainv_IMAP!(y, x, term, tmp, proj; a, dt, n_taylor, h)
 
 Apply the projected viscous inverse `y = Bᴺ x` in place — the `IMAP` counterpart
 of [`Ainv!`](@ref).
@@ -257,39 +257,12 @@ Laplacian (eigenvalues spanning `[-4N/h², 0]`) that is
 
 i.e. `a/h² < 0.125` in 2D and `< 0.083` in 3D — *not* the `a/h² ≲ 1` quoted there,
 which is loose by a factor of `4N`. (Verified numerically: `ρ(aL)` measures
-`4N·a/h²` to three digits.) Exceeding it does not blow up: `Bᴺ` is a polynomial
-and, for odd `n_taylor`, still SPD, so the solve runs — but it stops approximating
+`4N·a/h²` to three digits.) Exceeding it does not blow up: for odd `n_taylor` the
+pressure operator is still SPD, so the solve runs — but it stops approximating
 `A⁻¹`, and past the bound *more* Taylor terms make it worse, not better.
 
-# The `symmetric` keyword
-
-`P L` is not symmetric (`P` and `L` each are, but they do not commute), so the
-literal series `Σ(a P L)ᵏ` is not a symmetric operator on its own. Setting
-`symmetric=true` (the default) uses the **symmetrized** series
-
-    Bᴺ = Δt Σ_{k=0}^{n_taylor-1} (a P L P)ᵏ,
-
-whose every term is symmetric.
-
-The flag is *not*, however, what makes CG applicable. The pressure operator
-`B = Gᵀ Bᴺ P G` is symmetric either way, because the `P G` on the right and the
-`Gᵀ` on the left already supply the projections — see the `IMAP` method of
-[`CNAB_Binv_Iterative`](@ref). Nor is the symmetrization an approximation on the
-constraint manifold: since `P² = P`, expanding the product and collapsing each
-doubled projector gives
-
-    (a P L P)ᵏ = (a P L)ᵏ P     for k ≥ 1,
-
-so every interior projector is redundant and the two variants differ *only* in
-whether the series input is projected — coinciding exactly whenever `P x = x`,
-which holds for both call sites (the prediction's `r1` and the pressure solve's
-`P G φ`). That identity is also why the flag costs one extra `P` per apply rather
-than one per Taylor term: it is implemented by projecting the running term once,
-up front.
-
-For a static body the flag therefore does not change the result. It only matters for
-the `:cn` series: with an explicit viscous term, as on stretched grids, there is no
-series. See the `IMAPCoupling` docstring for the moving-body caveat.
+`P L` is not symmetric, so neither is this series, but the pressure operator built from it is
+(see [`IMAPCoupling`](@ref)).
 
 # Arguments
 - `y`: output field (modified in-place).
@@ -297,21 +270,14 @@ series. See the `IMAPCoupling` docstring for the moving-body caveat.
 - `term`, `tmp`: scratch fields, same shape as `y`.
 - `proj`: the [`ManifoldProjection`](@ref).
 - `a`, `dt`, `n_taylor`, `h`: as in [`Ainv!`](@ref) (keywords).
-- `symmetric`: use the `P L P` series (default `true`).
 
 # Returns
 The updated field `y`.
 """
-function Ainv_IMAP!(y, x, term, tmp, proj; a, dt, n_taylor, h, symmetric=true)
+function Ainv_IMAP!(y, x, term, tmp, proj; a, dt, n_taylor, h)
     for i in eachindex(y)
         _set!(y[i], x[i])       # k = 0 term — the leading I of A⁻¹, never projected
         _set!(term[i], x[i])
-    end
-
-    # (a P L P)ᵏ x = (a P L)ᵏ (P x) for k ≥ 1: one projection here symmetrizes the
-    # whole series, since every later term already ends with a `P` and P² = P.
-    if symmetric && n_taylor > 1
-        P_mul!(term, proj)
     end
 
     for _ in 2:n_taylor
@@ -388,7 +354,7 @@ function GT_mul!(φ, q; h)
 end
 
 """
-    B_mul!(φ_out, φ, proj, work, ::IMAP; h, a, dt, n_taylor, symmetric=true)
+    B_mul!(φ_out, φ, proj, work, ::IMAP; h, a, dt, n_taylor)
 
 Apply the `IMAP` pressure-solve left-hand side, in place — matrix-free:
 
@@ -421,20 +387,16 @@ and at an impulsive start `p ~ O(1/Δt)`, so that drift is `O(1)` *independent o
 initial condition, i.e. refining `Δt` cannot fix it. Projecting kills the term
 outright (`RᵀP = 0`), giving `Rᵀu^{n+1} = Rᵀuⁿ` to roundoff.
 
-It costs nothing in structure: `Bᴺ` and `P` **commute** (every term of
-`Σ(aPLP)ᵏ` both starts and ends with `P`), so
-
-    Gᵀ Bᴺ P G = (P G)ᵀ Bᴺ (P G),
-
-a congruence of the SPD `Bᴺ` — still symmetric positive semi-definite, still CG.
+It costs nothing in structure: with `P` on the right the operator is symmetric positive
+semi-definite, so CG still applies (see [`IMAPCoupling`](@ref)).
 
 # Returns
 The updated field `φ_out`.
 """
-function B_mul!(φ_out, φ, proj, work, ::IMAP; h, a, dt, n_taylor, symmetric=true)
+function B_mul!(φ_out, φ, proj, work, ::IMAP; h, a, dt, n_taylor)
     G_mul!(work.q, φ; h)                                        # q = G φ
     P_mul!(work.q, proj)                                        # q = P G φ
-    Ainv_IMAP!(work.y, work.q, work.term, work.tmp, proj; a, dt, n_taylor, h, symmetric)
+    Ainv_IMAP!(work.y, work.q, work.term, work.tmp, proj; a, dt, n_taylor, h)
     GT_mul!(φ_out, work.y; h)                                   # out = Gᵀ Bᴺ P G φ
     φ_out
 end
@@ -448,7 +410,7 @@ end
 # grid (see the `viscous` field of `IMAPCoupling`):
 #
 #   * `A = (1/Δt)M` exactly, so `Bᴺ = Δt M⁻¹` — there is no Neumann series here,
-#     and hence no `a`, `n_taylor` or `symmetric` to pass. That is why these
+#     and hence no `a` or `n_taylor` to pass. That is why these
 #     methods take only `dt`.
 #   * The composition is `Gᵀ(P M⁻¹)G`: mass division first, projection second.
 #     In general `P M⁻¹` is symmetric while `M⁻¹ P` is not, so this order is the

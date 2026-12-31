@@ -55,8 +55,10 @@ function log_step(sol, setup, wall)
     F = surface_force_sum(sol)
     ref = setup.cfg.reference
     C = F / (0.5 * ref.velocity^2 * ref.area)
-    @printf("step %8d/%d | t = %9.4f | wall %8.1f s | C = %s\n",
-        sol.i, setup.n_steps, sol.t, wall, join((@sprintf("%+.4f", c) for c in C), " "))
+    its = cg_iterations(sol)
+    @printf("step %8d/%d | t = %9.4f | wall %8.1f s | C = %s%s\n",
+        sol.i, setup.n_steps, sol.t, wall, join((@sprintf("%+.4f", c) for c in C), " "),
+        isnothing(its) ? "" : " | CG its = $its")
     flush(stdout)  # visible immediately when stdout goes to a file (tail -f run.log)
 end
 

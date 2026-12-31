@@ -6,14 +6,14 @@ solver. A preconditioner only changes how fast CG converges, never the solution,
 so it stays fully consistent with the Taira & Colonius (2007) method.
 
 Currently:
-  - [`NoPreconditioner`](@ref) — identity (default; the uniform-grid IBPM and all
+  - [`NoPreconditioner`](@ref) — identity (the uniform-grid IBPM and all
     FastIBPM paths, whose CG/BiCGStab calls are left untouched).
   - [`JacobiPreconditioner`](@ref) — the diagonal of the modified-Poisson operator
     `B = QᵀBᴺQ`, for the **stretched-grid** IBPM CG. On a stretched grid the mass
     matrix `M` spans several orders of magnitude, which spreads the eigenvalues on
     top of the Poisson conditioning; the Jacobi diagonal cancels that penalty.
   - [`FastDiagPreconditioner`](@ref) — exact inverse of the pressure operator without
-    the body, for the **stretched-grid** IMAP CG (its default).
+    the body, for the IMAP CG (its default).
 
 To add a strategy: define a new `AbstractPreconditioner` subtype, a builder that
 returns it, and a [`preconditioner_Pl`](@ref) method giving the object to hand to
@@ -138,8 +138,10 @@ end
     FastDiagPreconditioner
 
 Exact inverse of the `IMAP` pressure operator **without the body**, `B₀ = Δt·GᵀM⁻¹G`
-(with the same pinned pressure cell), for a `StretchedGrid`. Build it with
-[`fastdiag_preconditioner_imap`](@ref).
+(with the same pinned pressure cell), on a uniform or stretched grid. Build it with
+[`fastdiag_preconditioner_imap`](@ref). With a Crank-Nicolson viscous term (uniform grid) the
+operator has further terms and this is an approximation of its inverse, still symmetric
+positive definite.
 
 On a tensor-product grid `B₀` is separable,
 
@@ -176,8 +178,6 @@ small symmetric tridiagonal eigenproblem per axis.
 """
 function fastdiag_preconditioner_imap(sol; pin=1)
     grid = sol.prob.grid
-    grid isa StretchedGrid || throw(ArgumentError(
-        "the :fastdiag preconditioner is only available on a StretchedGrid"))
     T = eltype(eltype(sol.f_tilde))
     N = length(grid.n)
     modes = ntuple(N) do d
@@ -190,7 +190,7 @@ function fastdiag_preconditioner_imap(sol; pin=1)
         ))
         (; V=Matrix{T}(e.vectors ./ s), λ=e.values)
     end
-    scale = T(grid.dx_min)^N / sol.dt
+    scale = T(gridstep(grid))^N / sol.dt
     w = T[scale / sum(ntuple(d -> modes[d].λ[I[d]], N)) for I in CartesianIndices(Tuple(grid.n))]
     w[1] = 0      # constant pressure: λ = 0 on every axis (eigenvalues are sorted)
     FastDiagPreconditioner(ntuple(d -> modes[d].V, N), w, similar(w), similar(w), pin)
@@ -262,14 +262,12 @@ end
     _build_precond_imap(spec, sol0)
 
 `IMAP` counterpart of [`_build_precond`](@ref). `spec` is `:auto`
-([`fastdiag_preconditioner_imap`](@ref) on a stretched grid, identity otherwise),
-`:fastdiag`, `:jacobi` ([`jacobi_preconditioner_imap`](@ref)), `:none`, or an instance.
+([`fastdiag_preconditioner_imap`](@ref)), `:fastdiag`, `:jacobi` ([`jacobi_preconditioner_imap`](@ref)), `:none`, or an instance.
 """
 _build_precond_imap(spec::AbstractPreconditioner, sol0) = spec
 function _build_precond_imap(spec::Symbol, sol0)
     if spec === :auto
-        sol0.prob.grid isa StretchedGrid ? fastdiag_preconditioner_imap(sol0) :
-        NoPreconditioner()
+        fastdiag_preconditioner_imap(sol0)
     elseif spec === :fastdiag
         fastdiag_preconditioner_imap(sol0)
     elseif spec === :none

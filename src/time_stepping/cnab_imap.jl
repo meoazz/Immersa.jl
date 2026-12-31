@@ -196,7 +196,7 @@ function prediction_step!(sol::CNAB{N,T}, ::IMAP) where {N,T}
     # Intermediate velocity q* = A⁻¹ r1 ≈ Bᴺ r1, with the projected series.
     Ainv_IMAP!(
         st.q_star, r1, st.work.term, st.work.tmp, cpl.proj;
-        a, dt, n_taylor=_imap_n_taylor(sol), h, symmetric=cpl.symmetric,
+        a, dt, n_taylor=_imap_n_taylor(sol), h,
     )
 
     st.nonlin_count = min(st.nonlin_count + 1, length(st.nonlin))
@@ -241,7 +241,7 @@ function pressure_step!(sol::CNAB{N,T}, ::IMAP) where {N,T}
     # Solve GᵀBᴺG φ = rhs_φ, warm-started from the previous pressure.
     cpl.solve(
         st.φ, st.rhs_φ, cpl.proj, st.work, IMAP();
-        h, a=_A_factor(sol), dt=sol.dt, n_taylor=_imap_n_taylor(sol), symmetric=cpl.symmetric,
+        h, a=_A_factor(sol), dt=sol.dt, n_taylor=_imap_n_taylor(sol),
     )
     sol
 end
@@ -278,7 +278,7 @@ function correction_step!(sol::CNAB{N,T}, ::IMAP) where {N,T}
     sol.f_tilde .-= cpl.proj.λ
     Ainv_IMAP!(
         st.work.y, st.work.q, st.work.term, st.work.tmp, cpl.proj;
-        a, dt, n_taylor=_imap_n_taylor(sol), h, symmetric=cpl.symmetric,
+        a, dt, n_taylor=_imap_n_taylor(sol), h,
     )
     for i in eachindex(st.q)
         R = CartesianIndices(cell_axes(grid, Loc_u(i), ExcludeBoundary()))

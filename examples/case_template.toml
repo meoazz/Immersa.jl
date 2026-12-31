@@ -131,7 +131,7 @@ delta          = "Yang3S2"  # discrete delta function, support radius in cells:
                             #   Yang3S2 (3) | Yang3S (2) | Roma (1.5, Roma et al. 1999)
 ab_order       = 2          # Adams-Bashforth order for the nonlinear term
 preconditioner = "auto"     # IBPM and IMAP: auto | none | jacobi; IMAP also fastdiag
-                            #   auto on a stretched grid: jacobi (IBPM), fastdiag (IMAP)
+                            #   auto: fastdiag (IMAP), jacobi (IBPM, stretched grid)
 # viscous      = "auto"     # IMAP only, viscous term: auto | cn | euler | ab2
 #                           #   auto: cn on a uniform grid, euler on a stretched one;
 #                           #   cn is not available on a stretched grid
@@ -157,7 +157,8 @@ length   = 1.0              # 2D: A = length (per unit span)
 
 [output]
 directory      = "output"
-history_every  = 1          # forces → history.csv and solution.h5
+history_every  = 1          # forces → history.csv and solution.h5 (IBPM and IMAP: also the
+                            #   CG iterations → history.csv)
 snapshot_every = 100        # fields → solution.h5 (0 = never); counted from step 1
 fields         = ["omega", "u"]  # omega | u | p (p: IBPM and IMAP)
 log_every      = 100        # progress line on screen (0 = silent)

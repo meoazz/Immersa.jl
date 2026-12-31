@@ -313,8 +313,6 @@ function parse_grid(s, dim, solver)
         levels = get_int(s, "levels", 1; min=1)
         solver.formulation == "IMAP" && levels > 1 &&
             config_error("[grid] `levels` must be 1 with [solver] formulation = \"IMAP\" (single-level solver)")
-        solver.preconditioner == "fastdiag" &&
-            config_error("[solver] preconditioner = \"fastdiag\" requires [grid] type = \"stretched\"")
         (; type, h, limits, levels)
     else
         solver.formulation in ("IBPM", "IMAP") ||

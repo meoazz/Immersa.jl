@@ -337,7 +337,7 @@ function CNAB(
     coupler_args=(;),
     precond=:auto,
     # Extra options for the formulation's `coupling_Binv`, splatted into it. Used
-    # by `IMAP` (`symmetric`, `viscous`); the other formulations take
+    # by `IMAP` (`viscous`); the other formulations take
     # none, so passing any for them is a MethodError by design.
     formulation_args=(;),
     coupling_tol=nothing,
@@ -451,7 +451,7 @@ function coupling_Binv(
 end
 
 """
-    IMAPCoupling(proj, solve, symmetric, viscous)
+    IMAPCoupling(proj, solve, viscous)
 
 Body coupling for the `IMAP` formulation, stored in `PrescribedBodyCoupler.Binv`.
 
@@ -467,7 +467,7 @@ They are grouped here because both are geometry-dependent and must be built
 after the regularization weights exist — the same reason `FastIBPM` builds its
 precomputed inverse in [`initial_sol`](@ref) rather than in the state.
 
-The fourth field, `viscous`, selects how the viscous term is discretized:
+The third field, `viscous`, selects how the viscous term is discretized:
 
 - `:cn` (default on a uniform grid, not available on a stretched one) — Crank-Nicolson, the `A = (1/Δt)I - ½PL` of the notes, inverted
   by the truncated series `Bᴺ` and therefore carrying its truncation error.
@@ -483,46 +483,20 @@ The fourth field, `viscous`, selects how the viscous term is discretized:
   exactly with the convergence bound of the `:cn` series, so `:euler` should cost
   little; `:ab2` costs a factor of two but keeps second-order accuracy.
 
-The third field, `symmetric`, selects the projected viscous series (see
-`Ainv_IMAP!`): `true` (default) uses `Σ(a P L P)ᵏ` and solves for the pressure with
-CG; `false` uses the literal `Σ(a P L)ᵏ` and solves with BiCGStab(ℓ). The pressure
-operator is symmetric with either series (see the note below), so CG would also be
-valid for `false`; the solver choice is conservative. It is stored here rather
-than passed per call so the prediction step and the pressure solve cannot
-disagree about which operator `A` is.
-
-!!! note "The two series are equivalent for a static body"
-    Since `P² = P`, `(a P L P)ᵏx = (a P L)ᵏx` whenever `P x = x`. For a static body
-    this always holds: the inputs are `P G φ` in the pressure solve and correction,
-    and `r1` in the prediction, where `qⁿ` satisfies no-slip. The two series then
-    agree to roundoff, and the symmetrization is not needed: it costs one extra
-    projection per application of `Bᴺ`.
-
-    When comparing the two, note that `symmetric` also switches the Krylov method
-    (CG or BiCGStab(ℓ)), so a difference in iterations or run time is not the effect
-    of the extra projection alone.
-
-    For a moving body `R` changes between steps, so `qⁿ` lies on the *previous*
-    step's manifold and `P x = x` fails. The two series are then different
-    operators: the literal one is the Neumann series for `A = (1/Δt)I - ½PL` as
-    defined, the symmetrized one inverts `(1/Δt)I - ½PLP`. Which one is wanted is a
-    formulation question.
-
-    What does *not* change is the solve: `B = GᵀBᴺPG` is symmetric positive
-    definite with either series, moving body or not, because the `PG` on the
-    right and `Gᵀ` on the left supply the projections regardless of the state
-    (`Bᵀ = Gᵀ[Σ(aPL)ᵏP]G = B`, an operator identity with no premise on the
-    input). `Bᴺ`'s own symmetry is never what makes CG applicable.
+!!! note "Why CG applies with `:cn`"
+    `P L` is not symmetric, so neither is the series `Bᴺ = Δt Σ(a P L)ᵏ`. The pressure
+    operator `B = GᵀBᴺPG` still is: `P² = P` gives `(a P L)ᵏP = (a P L P)ᵏ`, and every
+    such term is symmetric. `B` is therefore symmetric positive definite once pinned,
+    whatever the state of the flow.
 """
 struct IMAPCoupling{P,S}
     proj::P
     solve::S
-    symmetric::Bool
     viscous::Symbol
 end
 
 """
-    coupling_Binv(sol0, body, ::IMAP; precond=:auto, coupling_tol=nothing, symmetric=true, viscous=:auto)
+    coupling_Binv(sol0, body, ::IMAP; precond=:auto, coupling_tol=nothing, viscous=:auto)
 
 `IMAP` method: build the manifold projector for the current geometry and pair it
 with the pressure-solve settings (see [`IMAPCoupling`](@ref)).
@@ -532,15 +506,13 @@ it is assembled and Cholesky-factored once here and reused every step — IMAP's
 analogue of the `FastIBPM` precompute, and the reason the formulation carries no
 body-sized Krylov solve at all.
 
-`symmetric` selects the projected viscous series and therefore the Krylov method;
-see [`IMAPCoupling`](@ref). Leave it at `true` unless comparing the two. `viscous`
-selects the viscous discretization (`:auto` follows the grid type), and `coupling_tol`
-the absolute tolerance of the pressure solve. From a `CNAB` call, pass `symmetric` and
-`viscous` through `formulation_args`.
+`viscous` selects the viscous discretization (`:auto` follows the grid type; see
+[`IMAPCoupling`](@ref)), and `coupling_tol` the absolute tolerance of the pressure solve.
+From a `CNAB` call, pass `viscous` through `formulation_args`.
 """
 function coupling_Binv(
     sol0::CNAB{N,T}, body::AbstractBody, ::IMAP;
-    precond=:auto, coupling_tol=nothing, symmetric=true, viscous=:auto,
+    precond=:auto, coupling_tol=nothing, viscous=:auto,
 ) where {N,T}
     stretched = sol0.prob.grid isa StretchedGrid
     # `:auto` follows the grid. A stretched grid needs an explicit viscous term:
@@ -562,8 +534,20 @@ function coupling_Binv(
     p = _build_precond_imap(precond, sol0)
     solve = isnothing(coupling_tol) ? CNAB_Binv_Iterative{T}(; precond=p) :
             CNAB_Binv_Iterative{T}(; precond=p, abstol=T(coupling_tol))
-    IMAPCoupling(proj, solve, symmetric, viscous)
+    IMAPCoupling(proj, solve, viscous)
 end
+
+"""
+    cg_iterations(sol::CNAB)
+
+Iterations of the last CG solve (the pressure solve of `IMAP`, the pressure and force solve of
+`IBPM`), or `nothing` for `FastIBPM`, which has none.
+"""
+cg_iterations(sol::CNAB) = cg_iterations(sol, sol.prob.formulation)
+cg_iterations(sol::CNAB, ::AbstractFormulation) = nothing
+cg_iterations(sol::CNAB, ::IBPM) = sol.coupler.Binv.iters[]
+cg_iterations(sol::CNAB, ::IMAP) = sol.coupler.Binv.solve.iters[]
+
 """
     initial_sol(backend, body, sol_args, coupler_args)
 
@@ -739,6 +723,7 @@ different Lagrange multiplier, and — deliberately — a different Krylov metho
 - `reltol::T`    : relative solver tolerance (default `0.0`).
 - `pin::Int`     : **`IBPM` only** — pressure DOF pinned to zero (default `1`).
 - `maxiter::Int` : **`IBPM` only** — CG iteration cap (default `5000`).
+- `iters`        : **`IBPM` and `IMAP`** — CG iterations of the last solve.
 
 # Call signatures
     (op::CNAB_Binv_Iterative)(f, rhs, sol::CNAB)                    # FastIBPM
@@ -757,6 +742,16 @@ Base.@kwdef struct CNAB_Binv_Iterative{T}
     # FastIBPM paths are unchanged; the stretched-grid IBPM builds a Jacobi one (see
     # `coupling_Binv`). Only the stretched `IBPM` call method consults it.
     precond::AbstractPreconditioner = NoPreconditioner()
+    # `IBPM` and `IMAP` only: iterations of the last CG solve (see `cg_iterations`).
+    iters::Base.RefValue{Int} = Ref(0)
+end
+
+# Preconditioned CG with the settings of `op`, recording the number of iterations.
+function _cg!(op::CNAB_Binv_Iterative, x, B, b)
+    _, history = cg!(x, B, b; abstol=op.abstol, reltol=op.reltol, maxiter=op.maxiter,
+        Pl=preconditioner_Pl(op.precond), log=true)
+    op.iters[] = history.iters
+    x
 end
 
 """
@@ -857,7 +852,7 @@ function (op::CNAB_Binv_Iterative{T})(
     # than BiCGStab at matched tolerances. The FastIBPM `B` instead routes through
     # the *approximate* `multidomain_poisson!`, leaving it only near-symmetric,
     # which is why BiCGStab is the right choice there.
-    cg!(x, Bmap, b; abstol=op.abstol, reltol=op.reltol, maxiter=op.maxiter)
+    _cg!(op, x, Bmap, b)
 
     vec(no_offset_view(φ)) .= @view x[1:np]
     reinterpret(T, f_tilde) .= @view x[(np+1):n]
@@ -865,7 +860,7 @@ function (op::CNAB_Binv_Iterative{T})(
 end
 
 """
-    (op::CNAB_Binv_Iterative)(φ, rhs_φ, proj, work, ::IMAP; h, a, dt, n_taylor, symmetric=true)
+    (op::CNAB_Binv_Iterative)(φ, rhs_φ, proj, work, ::IMAP; h, a, dt, n_taylor)
 
 Manifold-projection (`IMAP`) method: solve the pressure system
 
@@ -882,17 +877,13 @@ discrete Poisson solve whose operator carries the body through `P`.
 `B` is singular along the constant-pressure mode (`G` annihilates a constant), so
 the pressure DOF `op.pin` is pinned exactly as in the `IBPM` method.
 
-The Krylov method follows `symmetric`:
-
-  - `true` (default) — `Bᴺ = Σ(a P L P)ᵏ`, solved with **CG**.
-  - `false` — `Bᴺ = Σ(a P L)ᵏ`, solved with **BiCGStab(ℓ)**.
-
-`B` is symmetric, and positive definite once pinned, with either series (see
-[`IMAPCoupling`](@ref)), so BiCGStab(ℓ) is a conservative choice, not a requirement.
+Solved with preconditioned **CG**: `B` is symmetric, and positive definite once pinned (see
+[`IMAPCoupling`](@ref)). The preconditioner ([`FastDiagPreconditioner`](@ref)) is the exact
+inverse of `Δt GᵀG`, the operator without the body and without the higher terms of `Bᴺ`.
 """
 function (op::CNAB_Binv_Iterative{T})(
     φ, rhs_φ, proj, work, form::IMAP;
-    h, a, dt, n_taylor, symmetric=true,
+    h, a, dt, n_taylor,
 ) where {T}
     np = length(no_offset_view(φ))
     pin = op.pin
@@ -904,7 +895,7 @@ function (op::CNAB_Binv_Iterative{T})(
         vec(no_offset_view(φi)) .= x
         no_offset_view(φi)[pin] = 0                  # project the pinned DOF out
 
-        B_mul!(φo, φi, proj, work, form; h, a, dt, n_taylor, symmetric)
+        B_mul!(φo, φi, proj, work, form; h, a, dt, n_taylor)
 
         y .= vec(no_offset_view(φo))
         y[pin] = x[pin]                              # identity row/col on the pinned DOF
@@ -920,11 +911,9 @@ function (op::CNAB_Binv_Iterative{T})(
     x .= vec(no_offset_view(φ))
     x[pin] = 0
 
-    if symmetric
-        cg!(x, Bmap, b; abstol=op.abstol, reltol=op.reltol, maxiter=op.maxiter,
-            Pl=preconditioner_Pl(op.precond))
-    else
-        bicgstabl!(x, Bmap, b; abstol=op.abstol, reltol=op.reltol)
+    # A single BLAS thread, as in the stretched method below.
+    _single_blas_thread() do
+        _cg!(op, x, Bmap, b)
     end
 
     vec(no_offset_view(φ)) .= x
@@ -939,7 +928,7 @@ end
     B φ = rhs_φ,    B = Δt · Gᵀ (P M⁻¹) G
 
 Identical in structure to the uniform `IMAP` method, with two simplifications.
-There is no `a`, `n_taylor` or `symmetric` to pass, because the stretched path
+There is no `a` or `n_taylor` to pass, because the stretched path
 treats the viscous term explicitly and `Bᴺ = Δt M⁻¹` exactly — the operator is
 symmetric positive semi-definite by construction rather than by argument, so CG
 needs no justification here. And with no boundary force among the unknowns, `B` is
@@ -976,8 +965,7 @@ function (op::CNAB_Binv_Iterative{T})(
     # The operator and the preconditioner use the Julia threads; BLAS threads for CG's own
     # vector operations would compete with them.
     _single_blas_thread() do
-        cg!(x, Bmap, b; abstol=op.abstol, reltol=op.reltol, maxiter=op.maxiter,
-            Pl=preconditioner_Pl(op.precond))
+        _cg!(op, x, Bmap, b)
     end
 
     vec(no_offset_view(φ)) .= x
@@ -1030,8 +1018,7 @@ function (op::CNAB_Binv_Iterative{T})(
     x[(np+1):n] .= reinterpret(T, f_tilde)
 
     # Jacobi-preconditioned CG (the stretched mass matrix ill-conditions `B`).
-    cg!(x, Bmap, b; abstol=op.abstol, reltol=op.reltol, maxiter=op.maxiter,
-        Pl=preconditioner_Pl(op.precond))
+    _cg!(op, x, Bmap, b)
 
     vec(no_offset_view(φ)) .= @view x[1:np]
     reinterpret(T, f_tilde) .= @view x[(np+1):n]

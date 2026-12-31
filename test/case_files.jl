@@ -343,6 +343,13 @@ function test_imap()
             @test sol.prob.grid isa (text === base ? Grid : StretchedGrid)
             @test sol.coupler.Binv.viscous === (text === base ? :cn : :euler)
             @test noslip_residual(sol) < 1e-12
+            @test sol.coupler.Binv.solve.precond isa Immersa.FastDiagPreconditioner
+
+            # CG iterations of each step: last column of the history.
+            lines = split.(readlines(joinpath(dir, "output", "history.csv")), ",")
+            @test lines[1][end] == "cg_iterations" && all(l -> length(l) == length(lines[1]), lines)
+            @test all(l -> parse(Int, l[end]) > 0, lines[2:end])
+            @test parse(Int, lines[end][end]) == Immersa.cg_iterations(sol)
 
             # Same result as the same problem set up from a script.
             direct = CNAB(
@@ -398,8 +405,6 @@ function test_imap()
         load_error(replace(BASE, "dt      = 0.01" => "dt = 0.01\nviscous = \"cn\"") * CYLINDER))
     fastdiag = "dt      = 0.01" => "dt = 0.01\npreconditioner = \"fastdiag\""
     @test occursin("only available with formulation = \"IMAP\"", load_error(replace(BASE, fastdiag) * CYLINDER))
-    @test occursin("requires [grid] type = \"stretched\"",
-        load_error(imap_case(BASE; solver="preconditioner = \"fastdiag\"") * CYLINDER))
     @test occursin("3D cases support only", load_error(replace(BASE_3D, "dt      = 0.02" => "dt = 0.02\nformulation = \"IBPM\"")))
 end
 

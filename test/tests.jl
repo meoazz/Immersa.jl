@@ -1168,15 +1168,11 @@ function test_B_imap(array, grid::Grid{N}, xb; Re=100.0, dt=0.01, n_taylor=3) wh
     work = Immersa.B_work(backend, grid)
     form = Immersa.IMAP()
 
-    function applyB(p; symmetric)
+    function applyB(p)
         po = grid_zeros(backend, grid, Loc_p())
-        Immersa.B_mul!(po, p, proj, work, form; h, a, dt, n_taylor, symmetric)
+        Immersa.B_mul!(po, p, proj, work, form; h, a, dt, n_taylor)
         po
     end
-    asymmetry(; kw...) =
-        let l = ip(applyB(φ; kw...), ψ), r = ip(φ, applyB(ψ; kw...))
-            abs(l - r) / max(abs(l), abs(r))
-        end
     ip(x, y) = sum(no_offset_view(x) .* no_offset_view(y))
     function mkφ(c)
         p = grid_zeros(backend, grid, Loc_p())
@@ -1188,66 +1184,56 @@ function test_B_imap(array, grid::Grid{N}, xb; Re=100.0, dt=0.01, n_taylor=3) wh
     ψ = mkφ(0.9)
 
     # 1. Symmetry ⟨Bφ, ψ⟩ == ⟨φ, Bψ⟩ — the property that makes CG applicable,
-    #    exactly as for the IBPM `B`.
-    @test asymmetry(symmetric=true) < 1e-12
-
-    # 1b. The literal series Σ(a P L)ᵏ gives the *same* symmetric operator here,
-    #     and not by luck: `B` feeds it `P G φ`, which lies in range(P), where the
-    #     two series are identical ((a P L)ᵏx = (a P L P)ᵏx for P x = x — checked
-    #     directly in 4 below). Projecting the gradient is what buys this; the
-    #     bare series is asymmetric on a general input, as check 4b shows.
-    @test asymmetry(symmetric=false) < 1e-12
+    #    exactly as for the IBPM `B`. The series Σ(a P L)ᵏ is not symmetric by itself;
+    #    projecting the gradient makes `B` symmetric.
+    let l = ip(applyB(φ), ψ), r = ip(φ, applyB(ψ))
+        @test abs(l - r) / max(abs(l), abs(r)) < 1e-12
+    end
 
     # 2. The constant-pressure mode is exactly in the null space (G kills a
     #    constant), which is why one pressure DOF must be pinned.
     let pc = grid_zeros(backend, grid, Loc_p())
         @loop backend (I in CartesianIndices(pc)) pc[I] = 1
-        Bc = applyB(pc; symmetric=true)
+        Bc = applyB(pc)
         @test ip(Bc, Bc) ≈ 0 atol = 1e-18
     end
 
-    # 3. Positive definiteness off the null space: ⟨Bφ, φ⟩ > 0. With Bᴺ symmetric
-    #    positive definite, B = GᵀBᴺG is SPD for any non-constant φ.
-    @test ip(applyB(φ; symmetric=true), φ) > 0
+    # 3. Positive definiteness off the null space: ⟨Bφ, φ⟩ > 0.
+    @test ip(applyB(φ), φ) > 0
 
-    # 4. The two series agree exactly on the constraint manifold: for a projected
-    #    input, (a P L P)ᵏ x == (a P L)ᵏ x. This is what makes the symmetrization
-    #    a change of operator only *off* the manifold.
+    # 4. `Ainv_IMAP!` is the series Σ(a P L)ᵏ: summed here term by term.
     let x = Immersa.Ainv_zeros(backend, grid),
-        y1 = Immersa.Ainv_zeros(backend, grid),
-        y2 = Immersa.Ainv_zeros(backend, grid),
+        y = Immersa.Ainv_zeros(backend, grid),
         tm = Immersa.Ainv_zeros(backend, grid),
-        tp = Immersa.Ainv_zeros(backend, grid)
+        tp = Immersa.Ainv_zeros(backend, grid),
+        term = Immersa.Ainv_zeros(backend, grid)
 
         for i in eachindex(x)
             A = x[i]
             R = CartesianIndices(Immersa._interior_range(A))
             @loop backend (I in R) A[I] = sin(0.6 * sum(Tuple(I))) + 0.2 * i
+            term[i] .= A
         end
-        # 4b. Off the manifold they are genuinely different operators. This is
-        #     the case a moving body will land in (qⁿ on the *previous* step's
-        #     manifold), where which series is wanted becomes a formulation
-        #     question — it does not affect the symmetry of `B`, which the `P G`
-        #     inside `B_mul!` supplies either way.
-        Immersa.Ainv_IMAP!(y1, x, tm, tp, proj; a, dt, n_taylor, h, symmetric=true)
-        Immersa.Ainv_IMAP!(y2, x, tm, tp, proj; a, dt, n_taylor, h, symmetric=false)
-        @test !all(i -> no_offset_view(y1[i]) ≈ no_offset_view(y2[i]), eachindex(y1))
-
-        # 4. On the manifold they agree exactly.
-        Immersa.P_mul!(x, proj)
-        Immersa.Ainv_IMAP!(y1, x, tm, tp, proj; a, dt, n_taylor, h, symmetric=true)
-        Immersa.Ainv_IMAP!(y2, x, tm, tp, proj; a, dt, n_taylor, h, symmetric=false)
-        @test all(i -> no_offset_view(y1[i]) ≈ no_offset_view(y2[i]), eachindex(y1))
+        total = map(copy, x)
+        for _ in 2:n_taylor
+            next = Immersa.Ainv_zeros(backend, grid)
+            Immersa._apply_aL!(next, term, a, h)
+            Immersa.P_mul!(next, proj)
+            term = next
+            foreach((s, t) -> s .+= t, total, term)
+        end
+        Immersa.Ainv_IMAP!(y, x, tm, tp, proj; a, dt, n_taylor, h)
+        @test all(i -> no_offset_view(y[i]) ≈ dt .* no_offset_view(total[i]), eachindex(y))
     end
 
     # 5. CG (pressure pinned) inverts B: recover a known φ from rhs = B φ.
     Binv = Immersa.CNAB_Binv_Iterative{T}(; abstol=1e-10, reltol=0.0, pin=1)
     φ_true = mkφ(0.6)
     no_offset_view(φ_true)[Binv.pin] = 0
-    rhs = applyB(φ_true; symmetric=true)
+    rhs = applyB(φ_true)
 
     φ_got = grid_zeros(backend, grid, Loc_p())
-    Binv(φ_got, rhs, proj, work, form; h, a, dt, n_taylor, symmetric=true)
+    Binv(φ_got, rhs, proj, work, form; h, a, dt, n_taylor)
     @test no_offset_view(φ_got) ≈ no_offset_view(φ_true) rtol = 1e-6
 
     (; φ_got, φ_true, proj)
@@ -1415,6 +1401,71 @@ function test_cnab_imap_stretched(array, ::Val{N}; Re=40.0, dt=0.01, nsteps=N ==
     nothing
 end
 
+# `fd` inverts the body-free operator exactly (`x` = operator applied to `φ`, which is zero in
+# the pinned cell), and is symmetric and positive.
+function _check_fastdiag(fd, x, φ)
+    x[fd.pin] = 0
+    @test ldiv!(similar(x), fd, x) ≈ φ rtol = 1e-9
+    r1 = sin.(1.3 .* (1:length(x)))
+    r2 = cos.(0.7 .* (1:length(x)))
+    z1, z2 = ldiv!(similar(x), fd, r1), ldiv!(similar(x), fd, r2)
+    @test dot(r2, z1) ≈ dot(r1, z2) rtol = 1e-9
+    @test dot(r1, z1) > 0
+end
+
+"""
+Uniform grid: the preconditioner is the default for both time discretizations, does not change
+the solution, and reduces the CG iterations.
+"""
+function test_imap_solve_uniform(array, ::Val{N}; dt=0.005) where {N}
+    backend = _backend(array)
+    T = Float64
+    h = 0.1
+    grid = Grid(; h, n=ntuple(d -> d == 1 ? 30 : 24, N), x0=ntuple(_ -> -1.2, N), levels=1)
+    nb = N == 2 ? 20 : 80
+    xb = (array ∘ map)(1:nb) do k
+        if N == 2
+            s, c = sincos(2π * k / nb)
+            SVector(0.4c, 0.4s)
+        else                                             # Fibonacci sphere
+            z = 1 - (2k - 1) / nb
+            s, c = sincos(π * (3 - sqrt(5)) * k)
+            0.4 * SVector(sqrt(1 - z^2) * c, sqrt(1 - z^2) * s, z)
+        end
+    end
+    body = StaticBody(xb, fill(T(h)^(N - 1), nb))
+    U = SVector{N,T}(ntuple(d -> d == 1, N))
+    prob = IBProblem(grid, body, T(40), UniformFlow(t -> U), IMAP())
+
+    φ_true = grid_zeros(backend, grid, Loc_p())
+    @loop backend (I in CartesianIndices(φ_true)) φ_true[I] = sin(0.6 * sum(Tuple(I)))
+    no_offset_view(φ_true)[1] = 0
+
+    for viscous in (:cn, :euler)
+        sol = CNAB(prob; dt, backend, formulation_args=(; viscous))
+        proj, work = sol.coupler.Binv.proj, sol.state.work
+        fd = sol.coupler.Binv.solve.precond
+        @test fd isa Immersa.FastDiagPreconditioner
+        kw = (; h, a=dt / (2 * 40), dt, n_taylor=Immersa._imap_n_taylor(sol))
+        rhs = grid_zeros(backend, grid, Loc_p())
+        Immersa.B_mul!(rhs, φ_true, proj, work, IMAP(); kw...)
+        its = map((Immersa.NoPreconditioner(), fd)) do precond
+            Binv = Immersa.CNAB_Binv_Iterative{T}(; abstol=1e-10, reltol=0.0, precond)
+            φ = grid_zeros(backend, grid, Loc_p())
+            Binv(φ, rhs, proj, work, IMAP(); kw...)
+            @test no_offset_view(φ) ≈ no_offset_view(φ_true) rtol = 1e-6
+            Binv.iters[]
+        end
+        @test 0 < its[2] < its[1] / 2
+
+        b0 = grid_zeros(backend, grid, Loc_p())
+        Immersa.G_mul!(work.q, φ_true; h)
+        Immersa.GT_mul!(b0, work.q; h)
+        _check_fastdiag(fd, dt .* vec(no_offset_view(b0)), vec(no_offset_view(φ_true)))
+    end
+    nothing
+end
+
 function test_imap_solve_stretched(array, ::Val{N}; dt=0.005) where {N}
     backend = _backend(array)
     T = Float64
@@ -1464,15 +1515,7 @@ function test_imap_solve_stretched(array, ::Val{N}; dt=0.005) where {N}
         Immersa.G_mul!(work.q, φ_true, grid)
         Immersa._mass_divide!(work.q, grid)
         Immersa.GT_mul!(b0, work.q, grid)
-        x = dt .* vec(no_offset_view(b0))
-        x[pin] = 0
-        y = similar(x)
-        @test ldiv!(y, fd, x) ≈ vec(no_offset_view(φ_true)) rtol = 1e-9
-        r1 = sin.(1.3 .* (1:length(x)))
-        r2 = cos.(0.7 .* (1:length(x)))
-        z1, z2 = ldiv!(similar(x), fd, r1), ldiv!(similar(x), fd, r2)
-        @test dot(r2, z1) ≈ dot(r1, z2) rtol = 1e-9
-        @test dot(r1, z1) > 0
+        _check_fastdiag(fd, dt .* vec(no_offset_view(b0)), vec(no_offset_view(φ_true)))
     end
 
     nothing
